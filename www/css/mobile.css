@@ -1,0 +1,58 @@
+/* Область игры заполняет окно, а вырез экрана учитывается при размещении элементов. */
+html, body {
+  background: var(--bg);
+  font-family: "Segoe UI", Roboto, Arial, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+  touch-action: manipulation;
+  -webkit-text-size-adjust: 100%;
+}
+
+#app-viewport {
+  position: absolute;
+  inset: max(env(safe-area-inset-top, 0px), var(--cutout-top, 0px))
+    max(env(safe-area-inset-right, 0px), var(--cutout-right, 0px))
+    max(env(safe-area-inset-bottom, 0px), var(--cutout-bottom, 0px))
+    max(env(safe-area-inset-left, 0px), var(--cutout-left, 0px));
+}
+#stage {
+  width: var(--stage-width, 1280px);
+  height: var(--stage-height, 720px);
+}
+#game-canvas {
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+.scr-card-preview { container-type: size; }
+.scr-lich-diary-hotspot {
+  left: 50%;
+  width: max(100%, calc(100cqh * 1670 / 941));
+  transform: translate(-50%, -60%);
+}
+
+#rotate-notice {
+  display: none;
+  position: fixed;
+  inset: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  background: radial-gradient(ellipse at 50% 30%, #23212c, #0a0a0e 70%);
+  color: var(--gold);
+  text-align: center;
+}
+#rotate-notice p { margin: 0; font: 400 22px/1.3 var(--display); }
+
+@media (orientation: portrait) {
+  #app-viewport { visibility: hidden; }
+  #rotate-notice { display: flex; }
+}
+@media (pointer: coarse) {
+  .up-map-controls .btn { min-height: 44px; min-width: 44px; }
+  .up-map-controls .up-fit { min-width: 110px; }
+  .up-tree-page :is(.up-reset, .up-back) { min-height: 48px; }
+  .pe-slot-filled, .pe-add { touch-action: none; }
+  .pe-add { padding: 8px; margin: -8px; }
+}

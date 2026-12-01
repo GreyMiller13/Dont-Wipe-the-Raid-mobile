@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101118">
+<title>Don't Wipe the Raid</title>
+<link id="menu-cover-preload" rel="preload" as="image" href="assets/backgrounds/dragon-menu-v4-optimized.webp" fetchpriority="high">
+<link rel="icon" href="assets/out/coin.png">
+<link rel="stylesheet" href="style.css?v=mobile-2">
+<link rel="stylesheet" href="css/screens.css?v=feedback-2">
+<link rel="stylesheet" href="css/bestiary.css?v=bestiary-3">
+<link rel="stylesheet" href="css/upgrade.css?v=panel-hotkeys-1">
+<link rel="stylesheet" href="css/mobile.css?v=2">
+</head>
+<body>
+<div id="app-viewport">
+<div id="stage">
+  <!-- Игровой canvas: сцена забега (комнаты, персонажи, лут, панель навыков) -->
+  <canvas id="game-canvas" width="1280" height="720"></canvas>
+
+  <!-- DOM-экраны поверх canvas. -->
+  <div class="screen" id="screen-menu"></div>
+  <div class="screen" id="screen-welcome"></div>
+  <div class="screen" id="screen-prologue"></div>
+  <div class="screen" id="screen-lich-book"></div>
+  <div class="screen" id="screen-news"></div>
+  <div class="screen" id="screen-location"></div>
+  <div class="screen" id="screen-bestiary"></div>
+  <div class="screen" id="screen-upgrade"></div>
+  <div class="screen" id="screen-panel"></div>
+  <div class="screen" id="screen-results"></div>
+</div>
+
+</div>
+
+<!-- Игра рассчитана на альбомную ориентацию: в портретной просим перевернуть устройство. -->
+<div id="rotate-notice" aria-hidden="true">
+  <svg viewBox="0 0 48 48" width="72" height="72" aria-hidden="true">
+    <rect x="16" y="6" width="16" height="36" rx="3" fill="none" stroke="#ffd092" stroke-width="2.5"/>
+    <path d="M6 30 Q14 40 24 40" fill="none" stroke="#ffd092" stroke-width="2.5" stroke-linecap="round"/>
+    <path d="M24 40 l-6 -1 m6 1 l-1 -6" stroke="#ffd092" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+  </svg>
+  <p>Поверните устройство горизонтально</p>
+</div>
+
+<!-- Сначала конфигурация и состояние, затем модули экранов и игрового цикла. -->
+<script src="js/skill-tree-data.js?v=silver-sentinel-1"></script>
+<script src="js/config.js?v=ranger-v2-1"></script>
+<script src="js/bestiary-data.js?v=seal-keepers-1"></script>
+<script src="js/forge-motion.js?v=swamp-2"></script>
+<script src="js/rift-motion.js?v=rift-1"></script>
+<script src="js/city-motion.js?v=dragon-city-death-1"></script>
+<script src="js/ancient-magic-motion.js?v=bronze-sentinel-kneel-1"></script>
+<script src="js/assets.js?v=party-v2-1&amp;art=priest-modes-1&amp;hero=party-v2-1&amp;menu=bestiary-1&amp;city=dragon-city-native-1&amp;knight=fall-1&amp;book=2&amp;ancient=1"></script>
+<script src="js/state.js?v=ancient-magic-1"></script>
+<script src="js/audio.js?v=ancient-magic-1"></script>
+<script src="js/chars.js?v=party-v2-1"></script>
+<script src="js/release-notes.js?v=9"></script>
+<script src="js/screens.js?v=mobile-2"></script>
+<script src="js/bestiary.js?v=dragon-city-portraits-1"></script>
+<script src="js/upgrade.js?v=mobile-2"></script>
+<script src="js/paneleditor.js?v=mobile-2"></script>
+<script src="js/sim.js?v=ranger-v2-1"></script>
+<script src="js/run.js?v=mobile-4"></script>
+<script src="js/panel.js?v=mobile-3"></script>
+<script src="js/input.js?v=mobile-3"></script>
+<script src="js/main.js?v=mobile-4"></script>
+</body>
+</html>
+
+
+
+
+
+
+
+
+
+
+
+
