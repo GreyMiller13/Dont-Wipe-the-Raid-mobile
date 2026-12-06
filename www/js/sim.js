@@ -60,7 +60,7 @@ DWR.Sim = (function () {
     return {
       heroes, heroOrder: cfg.heroOrder.slice(),
       enemies: [], fx: [], events: [], attacks: [], groundWaves: [], tornadoes: [], bombThrows: [],
-      combatReports: [], combatRoom: null, fusion: null,
+      combatReports: [], combatRoom: null, fusion: null, sealHealT: 0,
       equipped, autoSkills, skillCooldowns: new Map(), over: null,
       potionsLeft: DWR.State.data.panel.includes("potion") ? st.potionStock : 0,
       bombsLeft: equipped.has("bomb") ? DWR.State.bombStock(st) : 0,
@@ -229,6 +229,7 @@ DWR.Sim = (function () {
     }]));
     run.combatRoom = { roomIndex, heroes };
     run.combatReports.push(run.combatRoom);
+    run.sealHealT = 0;
     for (const id of run.heroOrder) {
       const hero = run.heroes[id];
       if (hero.alive) {
@@ -280,18 +281,17 @@ DWR.Sim = (function () {
       howlT: def.howl?.initial ?? 0, freezeT: def.freeze?.initial ?? 0,
       lane: (def.formationGap ?? (kind === "skeletonW" ? 36 : 0)) * (index % 2)
     };
-    if (def.swamp) Object.assign(enemy, { summonWave: 0, swampPhase: false, swampCastT: 0,
+    if (def.swamp) Object.assign(enemy, { summonWave: 0, swampPhase: false, swampCastT: 0, swampVolleyQueued: false,
       swampMarkT: def.swamp.mark.initial, swampVolleyT: def.swamp.volley.initial });
     const ancientSpell = def.vines ?? def.breath ?? def.support;
     if (ancientSpell) enemy.ancientT = ancientSpell.initial + (ancientSpell.stagger ?? 0) * index;
-    if (def.support) enemy.sealHealT = 0;
     if (def.sleep) enemy.sleepT = 0;
     if (def.silverSentinel) enemy.silverSentinel = {
       phase: "armored", dashT: def.silverSentinel.dash.initial, beamT: def.silverSentinel.beam.initial,
       repairDamageLeft: 0, targetIndex: -1, dashSide: 1
     };
     if (def.rift) enemy.rift = {
-      cooldowns: Object.fromEntries(def.rift.moves.map(move => [move, C().riftMoves[move].initial])),
+      cooldowns: Object.fromEntries(def.rift.moves.map(move => [move, riftMoveTiming(enemy, move).initial])),
       motion: null, hidden: false, nextFire: false
     };
     if (def.fusionPart) enemy.noLoot = true;
@@ -329,7 +329,7 @@ DWR.Sim = (function () {
       if (ritual.t >= ritual.duration + C().battle.castReleaseFlash) caster.ritual = null;
       return true;
     }
-    if (caster.attack) return false;
+    if (caster.attack || caster.swampVolleyQueued) return false;
 
     if (summon && caster.summonT <= 0) {
       const minions = summon.waves?.[caster.summonWave] ?? summon.minions;
@@ -1338,9 +1338,16 @@ DWR.Sim = (function () {
     enemy.rift.motion = { name, elapsed: 0, duration: C().riftMotion[name], ...extras };
   }
 
+  function riftMoveTiming(enemy, move) {
+    return enemy.def.rift.moveTiming?.[move] ?? C().riftMoves[move];
+  }
+
+  function resetRiftCooldown(enemy, move) {
+    if (Object.hasOwn(enemy.rift.cooldowns, move)) enemy.rift.cooldowns[move] = riftMoveTiming(enemy, move).cooldown;
+  }
+
   function cancelRiftCast(enemy) {
-    const move = enemy.attack.riftMove;
-    if (Object.hasOwn(enemy.rift.cooldowns, move)) enemy.rift.cooldowns[move] = C().riftMoves[move].cooldown;
+    resetRiftCooldown(enemy, enemy.attack.riftMove);
     enemy.attack = null;
     enemy.atkT = enemy.interval;
   }
@@ -1412,7 +1419,7 @@ DWR.Sim = (function () {
   function resolveRiftMove(run, enemy, attack) {
     const { lockedTarget: target, riftMove: move } = attack;
     const spec = C().riftMoves[move];
-    if (spec && Object.hasOwn(enemy.rift.cooldowns, move)) enemy.rift.cooldowns[move] = spec.cooldown;
+    resetRiftCooldown(enemy, move);
     if (move === "petrify") {
       grantStatus(run, enemy, "riftStone");
       startRiftMotion(enemy, "petrify");
@@ -1574,6 +1581,7 @@ DWR.Sim = (function () {
         attack.hitHeroes.add(id);
         hitHero(run, hero, attackDamage(enemy, enemy.dmg * breath.damageMul), enemy, "dragonBreath");
       }
+      if (age + 1e-9 >= breath.active) grantStatus(run, enemy, "dragonExposed");
     }
     if (attack.t + 1e-9 >= attack.windup + attack.recovery) enemy.attack = null;
   }
@@ -1584,24 +1592,33 @@ DWR.Sim = (function () {
     enemy.swampCastT -= dt;
     if (!enemy.swampPhase && enemy.hp <= enemy.maxHp * enemy.def.swamp.phaseAt) {
       enemy.swampPhase = true;
+      enemy.swampVolleyQueued = true;
       const { cooldown, phaseCooldown } = enemy.def.summon;
       enemy.summonT = Math.max(0, enemy.summonT - Math.max(0, cooldown - phaseCooldown));
       run.fx.push({ type: "swampPhase", unit: enemy });
     }
   }
 
-  function swampVolleyBonus(run, enemy) {
-    const { perSummon, maxBonus } = enemy.def.swamp.volley;
-    const living = run.enemies.filter(unit => unit.alive && unit.summonedBy === enemy.uid).length;
-    return Math.min(maxBonus, living * perSummon);
+  function swampVolleyAdds(run, enemy) {
+    return run.enemies.filter(unit => unit.alive && unit.summonedBy === enemy.uid);
+  }
+
+  function updateSwampVolley(run, attack, volley, livingAdds) {
+    attack.volleyBonus = Math.min(volley.maxBonus, livingAdds.length * volley.perSummon);
+    const targets = run.heroOrder.map(id => run.heroes[id]).filter(hero => hero.alive);
+    const spareOne = !attack.volleyAdds.length || attack.volleyAdds.some(unit => !unit.alive);
+    const spared = spareOne ? targets.reduce((lowest, hero) =>
+      !lowest || hero.hp / hero.maxHp < lowest.hp / lowest.maxHp ? hero : lowest, null) : null;
+    attack.volleyTargets = targets.filter(hero => hero !== spared);
+    return spared;
   }
 
   function tickSwampCast(run, enemy, target, dt) {
     const { mark, volley, castGap } = enemy.def.swamp;
     let attack = enemy.attack;
     if (!attack) {
-      if (enemy.swampCastT > 0) return false;
-      const fireVolley = enemy.swampVolleyT <= 0;
+      if (!enemy.swampVolleyQueued && enemy.swampCastT > 0) return false;
+      const fireVolley = enemy.swampVolleyQueued || enemy.swampVolleyT <= 0;
       const marked = !fireVolley && enemy.swampMarkT <= 0 ? chooseHero(run, hero => hero.id !== "warrior") : null;
       if (!fireVolley && !marked) return false;
       const spell = fireVolley ? volley : mark;
@@ -1611,8 +1628,9 @@ DWR.Sim = (function () {
         targetX: aimed.x, targetY: torsoY(aimed) };
       enemy.facing = Math.sign(aimed.x - enemy.x) || enemy.facing;
       if (fireVolley) {
-        attack.volleyTargets = run.heroOrder.map(id => run.heroes[id]).filter(hero => hero.alive);
-        attack.volleyBonus = swampVolleyBonus(run, enemy);
+        attack.volleyAdds = swampVolleyAdds(run, enemy);
+        updateSwampVolley(run, attack, volley, attack.volleyAdds);
+        enemy.swampVolleyQueued = false;
         enemy.swampVolleyT = spell.cooldown;
       } else enemy.swampMarkT = spell.cooldown;
       soundCue(run, "castLight", enemy.x);
@@ -1622,10 +1640,8 @@ DWR.Sim = (function () {
     const fireVolley = attack.swampMove === "swampVolley";
     attack.t += dt;
     if (!attack.hit) {
-      if (fireVolley) {
-        attack.volleyTargets = attack.volleyTargets.filter(hero => hero.alive);
-        attack.volleyBonus = swampVolleyBonus(run, enemy);
-      } else {
+      const spared = fireVolley ? updateSwampVolley(run, attack, volley, swampVolleyAdds(run, enemy)) : null;
+      if (!fireVolley) {
         attack.targetX = attack.lockedTarget.x;
         attack.targetY = torsoY(attack.lockedTarget);
       }
@@ -1634,6 +1650,7 @@ DWR.Sim = (function () {
         enemy.atkT = enemy.interval;
         if (fireVolley) {
           const damage = volley.damage * enemy.multiplier * (1 + attack.volleyBonus);
+          if (spared) run.fx.push({ type: "swampVolleyShielded", unit: spared, caster: enemy });
           for (const hero of attack.volleyTargets) queueAttack(run, enemy, hero, "swampVolley", damage, { flight: volley.flight, arc: 22 });
           enemy.swampCastT = volley.flight + castGap;
         } else if (attack.lockedTarget.alive) {
@@ -1713,7 +1730,6 @@ DWR.Sim = (function () {
   function tickAncientCast(run, enemy, target, dt) {
     const { vines, breath, support } = enemy.def;
     enemy.ancientT -= dt;
-    if (support) enemy.sealHealT -= dt;
     const attack = enemy.attack;
     if (!attack) {
       if (enemy.bypass) return false;
@@ -1730,7 +1746,7 @@ DWR.Sim = (function () {
         const canSupport = (unit, ability) => unit.kind === "bronzeSentinel" && !run.enemies.some(ally =>
           ally.alive && ally.attack?.ancientMove === ability && !ally.attack.hit && ally.attack.lockedTarget === unit);
         move = "sealHeal";
-        aimed = enemy.sealHealT <= 1e-9 ? nearestEnemy(run, enemy.x, unit =>
+        aimed = run.sealHealT <= 1e-9 ? nearestEnemy(run, enemy.x, unit =>
           unit.hp <= unit.maxHp * support.healAt && canSupport(unit, "sealHeal")) : null;
         if (!aimed && enemy.ancientT <= 1e-9) {
           move = "sealEmpower";
@@ -1742,7 +1758,7 @@ DWR.Sim = (function () {
       const direction = Math.sign(aimed.x - enemy.x) || enemy.facing;
       enemy.facing = direction;
       enemy.walking = false;
-      if (move === "sealHeal") enemy.sealHealT = support.healCooldown;
+      if (move === "sealHeal") run.sealHealT = support.healCooldown;
       else enemy.ancientT = spell.cooldown;
       enemy.attack = { ancientMove: move, windup: spell.windup, recovery: spell.recovery, t: 0, hit: false,
         targetX: aimed.x, targetY: torsoY(aimed), direction, originX: enemy.x, lockedTarget: aimed };
@@ -1939,6 +1955,7 @@ DWR.Sim = (function () {
   function tick(run, dt) {
     if (run.over) return;
     const cfg = C();
+    run.sealHealT = Math.max(0, run.sealHealT - dt);
     for (const [id, left] of run.skillCooldowns) {
       if (left <= dt + 1e-9) run.skillCooldowns.delete(id);
       else run.skillCooldowns.set(id, left - dt);

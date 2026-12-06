@@ -120,16 +120,28 @@ DWR.Upgrade = (function () {
       const branch = vertex("branch", tree.name, owner);
       root.children.push(branch);
       for (const group of tree.branches) {
-        const visible = group.nodes.filter(def => S.nodeUnlocked(def.id));
-        for (const def of visible) {
+        for (const def of group.nodes) {
+          const locked = !S.nodeUnlocked(def.id);
+          // Показываем первый закрытый шаг каждого пути, но не его закрытых потомков.
+          if (locked && !S.nodeUnlocked(def.parent)) continue;
           const skill = vertex("skill", def.name, owner);
           skill.id = def.id;
           skill.group = group.name;
+          skill.locked = locked;
+          let ancestor = def;
+          while (group.subgroups && ancestor && !group.subgroups[ancestor.id]) {
+            ancestor = S.nodeDef(ancestor.parent);
+          }
+          skill.subgroup = group.subgroups?.[ancestor?.id];
           skills.set(def.id, skill);
         }
-        for (const def of visible) {
+      }
+      for (const group of tree.branches) {
+        for (const def of group.nodes) {
+          const skill = skills.get(def.id);
+          if (!skill) continue;
           const parent = skills.get(def.parent) || branch;
-          parent.children.push(skills.get(def.id));
+          parent.children.push(skill);
         }
       }
       return [owner, branch];
@@ -240,11 +252,18 @@ DWR.Upgrade = (function () {
       const middle = (fromX + toX) / 2;
       ctx.strokeStyle = COLORS[child.owner].line;
       ctx.lineWidth = child.kind === "branch" ? 5 : 3.3;
+      ctx.setLineDash(child.locked ? [10, 8] : []);
       ctx.beginPath();
       ctx.moveTo(fromX, fromY);
       ctx.bezierCurveTo(middle, fromY, middle, child.y, toX, child.y);
       ctx.stroke();
     }
+  }
+
+  function unlockRequirement(node) {
+    const parent = S.nodeDef(node.parent);
+    return parent.max === 1 ? `Изучите «${parent.name}»`
+      : `Нужен ранг ${node.requiresLevel} навыка «${parent.name}» (сейчас ${S.nodeCount(parent.id)})`;
   }
 
   function renderWorld() {
@@ -258,7 +277,7 @@ DWR.Upgrade = (function () {
       const theme = COLORS[owner];
       const style = `${position};--branch:${theme.color};--branch-line:${theme.line}`;
       if (kind === "branch") {
-        const image = owner === "raid" ? '<img class="up-node-icon" src="assets/out/coin.png" alt="" draggable="false">'
+        const image = owner === "raid" ? `<img class="up-node-icon" src="${DWR.Assets.assetUrl("coin.png")}" alt="" draggable="false">`
           : `<span class="scr-portrait"><img src="${DWR.Assets.portraitUrl(owner)}" alt="" draggable="false"></span>`;
         return `<div class="up-vertex up-branch" style="${style}">${image}<h3 class="up-node-label">${name}</h3></div>`;
       }
@@ -266,29 +285,37 @@ DWR.Upgrade = (function () {
       const buyable = S.nodeBuyable(id);
       const rune = buyable && S.nodeCurrency(id) === "runes";
       const label = count >= node.max && node.max === 1 ? "Изучено" : count + " / " + node.max;
-      const state = count >= node.max ? "full" : count > 0 ? "learned"
+      const state = vertex.locked ? "locked" : count >= node.max ? "full" : count > 0 ? "learned"
         : buyable ? "buyable" : "open";
       const icon = skillIcon(node, owner);
       const active = DWR.nodeHeroSkill(node) ? " up-socket-active" : "";
       const tierLabel = node.tier === 2 ? " · Тир II" : "";
-      const availability = buyable ? ` · Доступно за ${rune ? "руны" : "монеты"}` : "";
+      const availability = vertex.locked ? ` · Закрыто. ${escapeHtml(unlockRequirement(node))}`
+        : buyable ? ` · Доступно за ${rune ? "руны" : "монеты"}` : "";
       return `<button class="up-vertex up-socket up-socket-${state}${active}" data-node="${id}" style="${style}"
           aria-label="${name}${tierLabel} · ${label}${availability}" aria-current="${id === selectedId}"
           aria-pressed="${pinned && id === selectedId}" aria-controls="up-details">
           ${node.tier === 2 ? '<span class="up-tier-mark" aria-hidden="true">II</span>' : ""}
           ${icon}${count > 0 ? `<small aria-hidden="true">${count}/${node.max}</small>` : ""}
-          ${buyable ? `<img class="up-currency-badge" src="assets/out/${rune ? "rune" : "coin"}.png" alt="" draggable="false">` : ""}</button>`;
+          ${vertex.locked ? '<span class="up-lock" aria-hidden="true"></span>' : ""}
+          ${buyable ? `<img class="up-currency-badge" src="${DWR.Assets.assetUrl(rune ? "rune.png" : "coin.png")}" alt="" draggable="false">` : ""}</button>`;
     }).join("");
   }
 
   function renderDetails() {
     if (!selectedId) return "";
     const node = S.nodeDef(selectedId);
-    const { owner, group } = world.skills.get(selectedId);
+    const skill = world.skills.get(selectedId);
+    const { owner, group, subgroup } = skill;
+    const path = [world.branches[owner].name, group];
+    if (subgroup && subgroup !== group) path.push(subgroup);
+    if (node.tier === 2) path.push("Тир II");
     const theme = COLORS[owner];
     const count = S.nodeCount(node.id);
     let action;
-    if (count >= node.max) {
+    if (skill.locked) {
+      action = `<div class="up-requirement up-prerequisite"><strong>Для открытия</strong>${escapeHtml(unlockRequirement(node))}</div>`;
+    } else if (count >= node.max) {
       const label = node.effect.stat === "purchasedRunes" ? "Все руны куплены" : "Изучено полностью";
       action = `<div class="up-requirement up-complete">✓ ${label}</div>`;
     } else {
@@ -296,16 +323,20 @@ DWR.Upgrade = (function () {
       const label = buyable ? (pinned ? (rune ? "Открыть" : "Купить") : "Закрепите навык")
         : rune ? "Нужна руна" : "Не хватает монет";
       action = `<button class="btn btn-gold up-buy"${pinned && buyable ? "" : " disabled"}>${label}
-        <span><img src="assets/out/${rune ? "rune" : "coin"}.png" alt="${rune ? "Руны навыков" : "Монеты"}">${price.toLocaleString("ru-RU")}</span></button>`;
+        <span><img src="${DWR.Assets.assetUrl(rune ? "rune.png" : "coin.png")}" alt="${rune ? "Руны навыков" : "Монеты"}">${price.toLocaleString("ru-RU")}</span></button>`;
     }
+    const upcoming = skill.children.filter(child => child.locked).map(child => S.nodeDef(child.id));
+    const nextRank = Math.min(...upcoming.map(child => child.requiresLevel));
+    const nextNames = upcoming.filter(child => child.requiresLevel === nextRank).map(child => escapeHtml(child.name));
     return `<section class="up-detail" style="--branch:${theme.color};--branch-line:${theme.line}">
-      <div class="up-detail-name"><p class="up-detail-path">${escapeHtml(world.branches[owner].name)} · ${escapeHtml(group)}${node.tier === 2 ? " · Тир II" : ""}</p>
+      <div class="up-detail-name"><p class="up-detail-path">${path.map(escapeHtml).join(" · ")}</p>
         <h3>${skillIcon(node, owner)}${escapeHtml(node.name)}</h3></div>
       <p class="up-detail-description">${escapeHtml(node.desc)}</p>
       <div class="up-detail-rank">
         <label for="up-rank">Уровень <strong>${count} / ${node.max}</strong></label>
         <progress id="up-rank" max="${node.max}" value="${count}"></progress>
-      </div>${action}</section>`;
+      </div>${action}
+      ${nextNames.length ? `<p class="up-next"><strong>${nextNames.length === 1 ? "Откроется" : "Откроются"} на ранге ${nextRank}</strong> · ${nextNames.join(" · ")}</p>` : ""}</section>`;
   }
 
   function bindCamera(screen) {
@@ -522,8 +553,8 @@ DWR.Upgrade = (function () {
           <div class="up-map-controls" role="group" aria-label="Управление картой">
             <div class="up-zoom-controls" role="group" aria-labelledby="up-zoom-label">
               <span id="up-zoom-label">Масштаб</span>
-              <button type="button" class="btn up-zoom-out" aria-label="Уменьшить масштаб" title="Уменьшить масштаб">−</button>
-              <button type="button" class="btn up-zoom-in" aria-label="Увеличить масштаб" title="Увеличить масштаб">+</button>
+              <button type="button" class="btn up-zoom-out" aria-label="Уменьшить масштаб" title="Уменьшить масштаб"><span class="up-zoom-icon" aria-hidden="true"></span></button>
+              <button type="button" class="btn up-zoom-in" aria-label="Увеличить масштаб" title="Увеличить масштаб"><span class="up-zoom-icon" aria-hidden="true"></span></button>
             </div>
             <button type="button" class="btn up-fit">Вся карта</button>
             <div class="up-help">
@@ -537,8 +568,8 @@ DWR.Upgrade = (function () {
           </div>
           <div class="up-header-right">
             <div class="up-wallet" role="group" aria-label="Баланс">
-              <span class="up-balance"><img src="assets/out/coin.png" alt=""> <b>${S.data.coins}</b> монет</span>
-              <span class="up-balance up-balance-runes" title="Руны открывают активные навыки. Их можно получить из сундуков или купить в ветке «Рейд»"><img src="assets/out/rune.png" alt="">Руны <b>${S.data.runes}</b></span>
+              <span class="up-balance"><img src="${DWR.Assets.assetUrl("coin.png")}" alt=""> <b>${S.data.coins}</b> монет</span>
+              <span class="up-balance up-balance-runes" title="Руны открывают активные навыки. Их можно получить из сундуков или купить в ветке «Рейд»"><img src="${DWR.Assets.assetUrl("rune.png")}" alt="">Руны <b>${S.data.runes}</b></span>
             </div>
             <button type="button" class="btn up-reset" title="Сброс навыков" aria-label="Сброс навыков"
               aria-haspopup="dialog" aria-controls="up-reset-dialog">

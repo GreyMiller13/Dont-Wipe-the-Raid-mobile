@@ -64,60 +64,216 @@ DWR.Audio = (function () {
     wilds: "forest-whisper-theme.mp3",
     forge: "determined-pursuit.mp3",
     rift: "evening-of-chaos.mp3",
-    swamp: "cathedral-in-the-forest.mp3",
-    ancientMagic: "forest-whisper-theme.mp3"
+    dragonCity: "clash-defiant.mp3",
+    swamp: "rpg-the-graveyard.mp3",
+    ancientMagic: "call-of-the-void.mp3"
   };
+  // Атрибуция из assets/out/music/CREDITS.txt доступна и при запуске игры без сервера.
+  const musicCredits = [
+    { file: "medieval-exploration.mp3", title: "Medieval: Exploration", author: "RandomMind",
+      url: "https://opengameart.org/content/medieval-exploration" },
+    { file: "whispers-in-the-fog.mp3", title: "Whispers in the Fog", author: "Ruhinre",
+      url: "https://opengameart.org/content/whispers-in-the-fog" },
+    { file: "cathedral-in-the-forest.mp3", title: "Cathedral in the forest (ambient loop)", author: "congusbongus",
+      url: "https://opengameart.org/content/cathedral-in-the-forest-ambient-loop" },
+    { file: "forest-whisper-theme.mp3", title: "Forest Whisper Theme", author: "Cleyton Kauffman",
+      url: "https://opengameart.org/content/forest-whisper-theme" },
+    { file: "determined-pursuit.mp3", title: "Determined Pursuit", author: "Emma_MA",
+      url: "https://opengameart.org/node/70268" },
+    { file: "evening-of-chaos.mp3", title: "Evening of Chaos", author: "© 2013 Kevin MacLeod (incompetech.com)",
+      url: "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1300041", license: "CC BY 4.0" },
+    { file: "clash-defiant.mp3", title: "Clash Defiant", author: "Kevin MacLeod (incompetech.com)",
+      url: "https://incompetech.com/music/royalty-free/index.html?Search=Search&isrc=USUAN1600003", license: "CC BY 4.0" },
+    { file: "rpg-the-graveyard.mp3", title: "RPG - The Graveyard", author: "HitCtrl",
+      url: "https://opengameart.org/content/rpg-the-graveyard", license: "CC BY 3.0" },
+    { file: "call-of-the-void.mp3", title: "Call of the Void", author: "Music by Mega Pixel Music Lab",
+      url: "https://opengameart.org/content/call-of-the-void", license: "CC BY 4.0" }
+  ];
+  const creditsByFile = new Map(musicCredits.map(credit => [credit.file, credit]));
   const music = new Map(), samples = new Map(), played = new Map();
+  const themeFile = name => Object.hasOwn(musicFiles, name) ? musicFiles[name] : musicFiles.menu;
   const clamp = value => Math.min(1, Math.max(0, value));
   const fadeTime = 720;
   let context, effects, volumeMusic = 0.7, volumeSound = 0.8;
-  let desired = "menu", starting = null, revision = 0, frame = 0, fadeStart = 0, unlocked = false;
+  let desiredFile = musicFiles.menu, starting = null, frame = 0, fadeStart = 0, unlocked = false;
+  let camp = null;
   let voices = 0;
+
+  function makeTrack(file, loop) {
+    const player = new Audio("assets/out/music/" + file);
+    player.loop = loop;
+    player.volume = 0;
+    return { player, level: 0, from: 0, to: 0 };
+  }
+
+  function cancelFade() {
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+  }
+
+  function resetTrack(track) {
+    track.level = track.from = track.to = 0;
+    track.player.volume = 0;
+    track.player.pause();
+  }
+
+  function stopThemes() {
+    starting = null;
+    cancelFade();
+    for (const track of music.values()) resetTrack(track);
+  }
 
   function paintMusic(now) {
     frame = 0;
     const k = clamp((now - fadeStart) / fadeTime), progress = k * k * (3 - 2 * k);
-    for (const track of music.values()) {
+    const volume = camp ? camp.volume : volumeMusic;
+    for (const track of camp ? [camp.track] : music.values()) {
       track.level = track.from + (track.to - track.from) * progress;
-      track.player.volume = volumeMusic * track.level;
-      if (k === 1 && track.to === 0) track.player.pause();
+      track.player.volume = volume * track.level;
+      if (k === 1 && track.to === 0 && track !== starting?.track) track.player.pause();
     }
     if (k < 1 && !document.hidden) frame = requestAnimationFrame(paintMusic);
   }
 
-  function startMusic() {
-    if (!unlocked || document.hidden || desired === starting) return;
-    const name = desired, request = ++revision;
-    starting = name;
-    if (!music.has(name)) {
-      const player = new Audio("assets/out/music/" + musicFiles[name]);
-      player.loop = true;
-      player.volume = 0;
-      music.set(name, { player, level: 0, from: 0, to: 0 });
+  function fadeTo(next) {
+    for (const track of camp ? [next] : music.values()) {
+      track.from = track.level;
+      track.to = track === next ? 1 : 0;
     }
-    const next = music.get(name);
+    fadeStart = performance.now();
+    cancelFade();
+    frame = requestAnimationFrame(paintMusic);
+  }
+
+  function startMusic() {
+    if (!unlocked || document.hidden) return;
+    if (camp) {
+      startCampMusic();
+      return;
+    }
+    if (desiredFile === starting?.file) return;
+    if (!music.has(desiredFile)) music.set(desiredFile, makeTrack(desiredFile, true));
+    const next = music.get(desiredFile);
+    const request = { file: desiredFile, track: next };
+    starting = request;
     next.player.play().then(() => {
-      if (request !== revision || document.hidden) {
-        if (name !== desired && next.to === 0) next.player.pause();
+      if (request !== starting) {
+        if (next.to === 0 && next.level === 0 && next !== starting?.track) next.player.pause();
         return;
       }
-      for (const track of music.values()) {
-        track.from = track.level;
-        track.to = track === next ? 1 : 0;
-      }
-      fadeStart = performance.now();
-      if (frame) cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(paintMusic);
+      fadeTo(next);
     }).catch(() => {
       // После блокировки автозапуска повторяем на следующем действии игрока.
-      if (request === revision) starting = null;
+      if (request === starting) starting = null;
     });
   }
 
   function setTheme(name) {
-    desired = Object.hasOwn(musicFiles, name) ? name : "menu";
+    desiredFile = themeFile(name);
+    if (camp) {
+      stopCampMusic(camp);
+      camp = null;
+      notifyCamp();
+    }
     startMusic();
   }
+
+  function notifyCamp() {
+    document.dispatchEvent(new CustomEvent("campmusicchange"));
+  }
+
+  function startCampMusic() {
+    const session = camp;
+    if (!session.wantsPlayback || !session.track || session.request || session.playing) return;
+    const { track } = session;
+    const request = {};
+    session.request = request;
+    track.player.play().then(() => {
+      if (camp !== session || request !== session.request) return;
+      session.request = null;
+      session.playing = true;
+      fadeTo(track);
+      notifyCamp();
+    }).catch(() => {
+      if (camp !== session || request !== session.request) return;
+      session.request = null;
+      notifyCamp();
+    });
+    notifyCamp();
+  }
+
+  function stopCampMusic(session) {
+    session.request = null;
+    session.playing = false;
+    cancelFade();
+    if (session.track) resetTrack(session.track);
+  }
+
+  function selectCampTrack(index) {
+    if (!camp || !Number.isInteger(index) || !camp.tracks[index]) return;
+    stopCampMusic(camp);
+    const track = makeTrack(camp.tracks[index].file, false);
+    track.player.addEventListener("ended", () => {
+      if (camp?.track === track && camp.wantsPlayback && track.player.ended) stepCampTrack(1);
+    });
+    camp.index = index;
+    camp.track = track;
+    notifyCamp();
+    startMusic();
+  }
+
+  function stepCampTrack(delta) {
+    if (!camp?.tracks.length || !Number.isInteger(delta)) return;
+    const length = camp.tracks.length;
+    selectCampTrack((camp.index + delta % length + length) % length);
+  }
+
+  function enterCamp() {
+    // У привала своя очередь и громкость. Старые запросы и затухания больше не управляют звуком.
+    stopThemes();
+    const byFile = new Map();
+    for (const [id, location] of Object.entries(DWR.CONFIG.locations)) {
+      if (!DWR.State.locationCleared(id)) continue;
+      const file = themeFile(id);
+      if (!byFile.has(file)) byFile.set(file, { file, title: creditsByFile.get(file).title, locations: [] });
+      byFile.get(file).locations.push(location.name);
+    }
+    const tracks = [...byFile.values()];
+    camp = { tracks, index: -1, track: null, request: null, wantsPlayback: true, playing: false, volume: volumeMusic };
+    if (tracks.length) selectCampTrack(Math.floor(Math.random() * tracks.length));
+    else notifyCamp();
+  }
+
+  const campPlayer = {
+    getState() {
+      return {
+        tracks: camp?.tracks.map(({ title, locations }) => ({ title, locations: [...locations] })) ?? [],
+        index: camp?.index ?? -1,
+        playing: camp?.playing ?? false,
+        pending: Boolean(camp?.request),
+        volume: camp?.volume ?? volumeMusic
+      };
+    },
+    select: selectCampTrack,
+    step: stepCampTrack,
+    play() {
+      if (!camp?.track) return;
+      camp.wantsPlayback = true;
+      startMusic();
+    },
+    pause() {
+      if (!camp?.track) return;
+      camp.wantsPlayback = false;
+      stopCampMusic(camp);
+      notifyCamp();
+    },
+    setVolume(value) {
+      if (!camp || !Number.isFinite(value)) return;
+      camp.volume = clamp(value);
+      if (camp.track) camp.track.player.volume = camp.volume * camp.track.level;
+      notifyCamp();
+    }
+  };
 
   function applyVolumes() {
     for (const track of music.values()) track.player.volume = volumeMusic * track.level;
@@ -216,18 +372,14 @@ DWR.Audio = (function () {
     }, true);
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
-        revision++;
-        starting = null;
-        if (frame) cancelAnimationFrame(frame);
-        frame = 0;
-        for (const track of music.values()) {
-          track.player.pause();
-          track.level = track.from = track.to = 0;
-        }
+        if (camp) {
+          stopCampMusic(camp);
+          notifyCamp();
+        } else stopThemes();
       } else startMusic();
       applyVolumes();
     });
   }
 
-  return { init, setTheme, setVolumes, play };
+  return { init, setTheme, setVolumes, play, enterCamp, campPlayer, musicCredits };
 })();

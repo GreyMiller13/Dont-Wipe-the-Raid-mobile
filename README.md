@@ -1,6 +1,6 @@
 # Don't Wipe the Raid — Android
 
-[Скачать APK версии 1.1](https://github.com/GreyMiller13/Dont-Wipe-the-Raid-mobile/releases/download/v1.1/Dont-Wipe-the-Raid-1.1.apk)
+[Скачать APK версии 1.3](https://github.com/GreyMiller13/Dont-Wipe-the-Raid-mobile/releases/download/v1.3/Dont-Wipe-the-Raid-1.3.apk)
 
 Don't Wipe the Raid — тактическая игра о рейдах. Воин, жрица и лучник сражаются автоматически, а ты управляешь навыками, выбираешь цели и решаешь, продолжать рейд или отступить. Между рейдами можно прокачивать отряд, менять панель навыков и открывать новые локации от Мрачного подземелья до Древней магии.
 

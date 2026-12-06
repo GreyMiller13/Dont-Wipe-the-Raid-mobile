@@ -7,35 +7,41 @@ window.DWR = window.DWR || {};
   let pendingRun = null;
   let lastTs = 0;
   const isRaidScreen = id => id === "game" || id === "lich-book";
+  DWR.cancelPendingRun = () => { pendingRun = null; };
 
   // Показ экрана: скрывает все .screen, включает нужный; 'game' — все скрыты, виден canvas.
   DWR.showScreen = function (id) {
+    const enteringCamp = id === "camp" && current !== "camp";
     current = id;
     pendingRun = null;
+    if (enteringCamp) DWR.Audio.enterCamp();
+    else if (id !== "camp") DWR.Audio.setTheme(isRaidScreen(id) ? DWR.Run?.state?.location : "menu");
     document.querySelectorAll(".screen").forEach(el => el.classList.remove("active"));
     if (id !== "game") {
       const el = document.getElementById("screen-" + id);
       if (el) el.classList.add("active");
       // Экраны сами перерисовывают содержимое при показе (хук redraw, если есть)
-      const mod = { menu: "Screens", welcome: "Screens", prologue: "Screens", "lich-book": "Screens", news: "Screens", location: "Screens", bestiary: "Bestiary",
+      const mod = { menu: "Screens", welcome: "Screens", prologue: "Screens", "lich-book": "Screens", news: "Screens", location: "Screens", camp: "Screens", bestiary: "Bestiary",
                     upgrade: "Upgrade", panel: "PanelEditor", results: "Screens" }[id];
       if (mod && DWR[mod] && typeof DWR[mod].redraw === "function") DWR[mod].redraw();
     } else if (DWR.Run && DWR.Run.onEnter) DWR.Run.onEnter();
-    DWR.Audio.setTheme(isRaidScreen(id) ? DWR.Run?.state?.location : "menu");
   };
   DWR.currentScreen = () => current;
 
-  // Старт забега (кнопка «В бой»); ждём готовности ассетов, реальную логику даёт run.js
-  DWR.startRun = function (location = "dungeon", treasureOnly = false) {
-    if (pendingRun || !DWR.CONFIG.locations[location]?.rooms.length || !DWR.State.locationUnlocked(location)) return;
+  DWR.startRun = async function (location = "dungeon", treasureOnly = false) {
+    const config = DWR.CONFIG.locations[location];
+    if (pendingRun || !config?.rooms.length || !DWR.State.locationUnlocked(location)) return;
     if (treasureOnly && !DWR.State.treasureAvailable(location)) return;
-    const go = () => {
-      if (pendingRun !== go) return;
+    const request = {};
+    pendingRun = request;
+    try {
+      await DWR.Assets.preloadRoom(treasureOnly ? config.treasure : config.rooms[0]);
+      if (pendingRun !== request) return;
       DWR.Run.start(location, treasureOnly);
       DWR.showScreen("game");
-    };
-    pendingRun = go;
-    DWR.Assets.onReady(go, location);
+    } finally {
+      if (pendingRun === request) pendingRun = null;
+    }
   };
 
   // Завершение забега — экран итогов (вызывает run.js)
@@ -69,28 +75,40 @@ window.DWR = window.DWR || {};
     // Старые WebView не передают вырезы через CSS safe-area.
     const app = window.Capacitor?.Plugins?.RaidApp;
     if (!app) return;
-    const cutout = await app.getCutout();
+    const cutout = await app.getCutout().catch(() => null);
+    if (!cutout) return;
     for (const edge of ["top", "right", "bottom", "left"]) {
-      viewport.style.setProperty("--cutout-" + edge, cutout[edge] + "px");
+      document.documentElement.style.setProperty("--cutout-" + edge, cutout[edge] + "px");
     }
   }
   addEventListener("load", applyCutout);
   addEventListener("resize", applyCutout);
 
   DWR.onBackButton = function () {
-    const dialog = Array.from(document.querySelectorAll("dialog[open]")).pop();
-    if (dialog) { dialog.close(); return true; }
+    const dialog = document.activeElement?.closest("dialog[open]")
+      ?? Array.from(document.querySelectorAll("dialog[open]")).pop();
+    if (dialog) {
+      const busy = '[aria-busy="true"]';
+      if (dialog.matches(busy) || dialog.querySelector(busy)) return true;
+      if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
+      return true;
+    }
     if (current === "game") return DWR.Run.onBackButton();
     if (current === "lich-book") { DWR.showScreen("game"); return true; }
+    if (current === "camp") {
+      document.getElementById("scr-camp-back")?.click();
+      return true;
+    }
     return false;
   };
-  function saveActiveRaid() {
+  function saveBeforeLeaving() {
     if (isRaidScreen(current)) DWR.State.save();
+    void DWR.CloudProfile.flush();
   }
-  addEventListener("pagehide", saveActiveRaid);
+  addEventListener("pagehide", saveBeforeLeaving);
   document.addEventListener("visibilitychange", () => {
     lastTs = 0;
-    if (document.hidden) saveActiveRaid();
+    if (document.hidden) saveBeforeLeaving();
   });
 
   // Игровой цикл
@@ -101,21 +119,22 @@ window.DWR = window.DWR || {};
     requestAnimationFrame(loop);
   }
 
-  // Инициализация
-  DWR.State.load();
-  DWR.Audio.init(DWR.State.data.settings);
-  fit();
-  DWR.showScreen("menu");
-  requestAnimationFrame(loop);
+  async function initialize() {
+    DWR.State.load();
+    await DWR.CloudProfile.init();
+    DWR.Audio.init(DWR.State.data.settings);
+    document.addEventListener("cloudprofilechange", event => {
+      if (event.detail.progressChanged) DWR.Audio.setVolumes(DWR.State.data.settings);
+    });
+    fit();
+    DWR.showScreen("menu");
+    document.getElementById("menu-startup")?.remove();
+    requestAnimationFrame(loop);
 
-  const cover = new Image();
-  cover.fetchPriority = "high";
-  cover.src = document.getElementById("menu-cover-preload").href;
-  async function preloadAfterCover() {
-    // Фоновая загрузка игровых ресурсов начинается после загрузки первого экрана вступления.
-    await DWR.Screens.waitForIntro();
-    DWR.Upgrade.preloadBackground();
-    DWR.Assets.preload();
+    const cover = new Image();
+    cover.fetchPriority = "high";
+    cover.src = document.getElementById("menu-cover-preload").href;
+    cover.decode().catch(() => {}).then(() => DWR.Screens.preloadNextScreen());
   }
-  cover.decode().then(preloadAfterCover, preloadAfterCover);
+  initialize();
 })();

@@ -8,12 +8,22 @@ html, body {
   -webkit-text-size-adjust: 100%;
 }
 
+:root {
+  --app-safe-top: max(env(safe-area-inset-top, 0px), var(--cutout-top, 0px));
+  --app-safe-right: max(env(safe-area-inset-right, 0px), var(--cutout-right, 0px));
+  --app-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--cutout-bottom, 0px));
+  --app-safe-left: max(env(safe-area-inset-left, 0px), var(--cutout-left, 0px));
+}
 #app-viewport {
   position: absolute;
-  inset: max(env(safe-area-inset-top, 0px), var(--cutout-top, 0px))
-    max(env(safe-area-inset-right, 0px), var(--cutout-right, 0px))
-    max(env(safe-area-inset-bottom, 0px), var(--cutout-bottom, 0px))
-    max(env(safe-area-inset-left, 0px), var(--cutout-left, 0px));
+  inset: var(--app-safe-top) var(--app-safe-right) var(--app-safe-bottom) var(--app-safe-left);
+}
+.scr-menu-startup {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  height: auto;
+  transform: none;
 }
 #stage {
   width: var(--stage-width, 1280px);
@@ -24,11 +34,30 @@ html, body {
   height: 100%;
   touch-action: none;
 }
-.scr-card-preview { container-type: size; }
-.scr-lich-diary-hotspot {
-  left: 50%;
-  width: max(100%, calc(100cqh * 1670 / 941));
-  transform: translate(-50%, -60%);
+/* У диалогов в верхнем слое свой viewport, поэтому учитываем вырезы отдельно. */
+.scr-dialog:modal {
+  --dialog-bottom: var(--app-safe-bottom);
+  inset: var(--app-safe-top) var(--app-safe-right) var(--dialog-bottom) var(--app-safe-left);
+  max-width: calc(100dvw - var(--app-safe-left) - var(--app-safe-right) - 24px);
+  max-height: calc(100dvh - var(--app-safe-top) - var(--dialog-bottom) - 24px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.scr-stats-dialog:modal { --dialog-bottom: max(var(--app-safe-bottom), var(--stats-bottom, 120px)); }
+.scr-lich-diary:modal {
+  --diary-art-height: max(0px, calc(100dvh - var(--app-safe-top) - var(--app-safe-bottom) - 152px));
+  width: min(1000px, max(340px, calc(var(--diary-art-height) * 1.5 + 26px)));
+}
+.scr-lich-diary-page { max-height: var(--diary-art-height); object-fit: contain; }
+
+/* Изображение и контур дневника масштабируются вместе при любом соотношении сторон. */
+.scr-campsite { container-type: size; overflow: hidden; }
+.scr-campsite-art, .scr-lich-diary-hotspot {
+  inset: 50% auto auto 50%;
+  width: max(100cqw, calc(100cqh * 1670 / 941));
+  height: auto;
+  aspect-ratio: 1670 / 941;
+  transform: translate(-50%, -50%);
 }
 
 #rotate-notice {
@@ -46,10 +75,18 @@ html, body {
 #rotate-notice p { margin: 0; font: 400 22px/1.3 var(--display); }
 
 @media (orientation: portrait) {
-  #app-viewport { visibility: hidden; }
+  #app-viewport, .scr-dialog:modal { visibility: hidden; }
+  .scr-dialog:modal::backdrop { display: none; }
   #rotate-notice { display: flex; }
 }
 @media (pointer: coarse) {
+  .scr-intro { max-width: 390px; margin-block: 26px 24px; font-size: 25px; line-height: 1.28; }
+  .scr-cover .btn { min-height: 74px; padding-inline: 7px; gap: 8px; font-size: 24px; }
+  .scr-menu-footer .btn { min-width: 0; }
+  .scr-camp-player { width: 338px; }
+  .scr-player-playlist summary { min-height: 40px; }
+  .scr-player-list { --track-height: 44px; }
+  .scr-player-key { width: 38px; height: 40px; }
   .up-map-controls .btn { min-height: 44px; min-width: 44px; }
   .up-map-controls .up-fit { min-width: 110px; }
   .up-tree-page :is(.up-reset, .up-back) { min-height: 48px; }

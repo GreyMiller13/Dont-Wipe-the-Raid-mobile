@@ -1,5 +1,5 @@
 // DWR :: assets.js — загрузка производственных ассетов из assets/out/ (сборка: scripts/build_sprites.py).
-// Боевые ассеты подгружаются после заставки или по запросу при входе в бой.
+// Общие ресурсы можно подготовить в фоне, ресурсы сцены загружаются по комнатам.
 "use strict";
 window.DWR = window.DWR || {};
 
@@ -10,157 +10,247 @@ DWR.Assets = (function () {
   const version = versions.get("art"), heroVersion = versions.get("hero");
   const menuVersion = versions.get("menu"), cityVersion = versions.get("city"), knightVersion = versions.get("knight");
   const bookVersion = versions.get("book"), ancientVersion = versions.get("ancient");
-  // Ключи боевых спрайтов совпадают с kind юнита.
-  const SPRITES = ["map-boss", "map-chest",
-                   "arrow", "arrow-multishot", "arrow-precise", "coin", "rune", "chest-v2"];
-  const FRAMES = { "fireball-flight": 3, "fireball-impact": 5 };
+  const HEROES = ["warrior", "priest", "ranger"];
   const HERO_ATLASES = {
-    warrior: ["idle", "walk", "attack", "death"],
-    priest: ["idle", "walk", "heal", "fire-cast", "death"],
-    ranger: ["idle", "walk", "attack", "multishot", "precise", "death"]
+    warrior: ["walk", "attack", "death"],
+    priest: ["death"],
+    ranger: ["attack", "death"]
   };
 
   const img = {}, frames = {}, enemyLayers = {}, icons = {}, statusIcons = {}, walk = {}, falls = {};
-  const cbs = [];
-  const common = { pending: 0, done };
-  const locationLoads = new Map();
-  let started = false, ready = false;
-  let swampBookLoad;
+  const loads = new Map();
+  const backgroundQueue = new Set();
+  const BACKGROUND_LIMIT = 2;
+  let backgroundActive = 0;
+  let ready = false;
 
-  function loadOne(src, group = common) {
-    const im = new Image();
-    im.fetchPriority = "low";
-    group.pending++;
-    const finish = () => { if (--group.pending === 0) group.done(); };
-    im.onload = finish;
-    im.onerror = () => { console.error("Ассет не загрузился:", src); finish(); };
-    im.src = assetUrl(src);
-    return im;
+  function startImage(entry, priority) {
+    backgroundQueue.delete(entry);
+    entry.started = true;
+    entry.background = priority === "low";
+    if (entry.background) backgroundActive++;
+    entry.image.fetchPriority = priority;
+    entry.image.src = entry.url;
+  }
+
+  function drainBackgroundQueue() {
+    while (backgroundActive < BACKGROUND_LIMIT && backgroundQueue.size) {
+      startImage(backgroundQueue.values().next().value, "low");
+    }
+  }
+
+  function loadImage(src, priority) {
+    const url = new URL(assetUrl(src), document.baseURI).href;
+    const cached = loads.get(url);
+    if (cached) {
+      if (priority === "high") {
+        // Затребованный игрой файл получает тот же объект и сразу выходит из фоновой очереди.
+        if (!cached.started) startImage(cached, priority);
+        else if (!cached.image.complete) cached.image.fetchPriority = priority;
+      }
+      return cached;
+    }
+
+    const image = new Image();
+    const loaded = new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = reject;
+    });
+    const entry = { image, url, started: false, background: false };
+    const decoded = loaded.then(() => image.decode()).catch(() => {
+      loads.delete(url);
+      throw new Error("Не удалось загрузить изображение " + url);
+    }).finally(() => {
+      if (entry.background) {
+        backgroundActive--;
+        drainBackgroundQueue();
+      }
+    });
+    entry.decoded = decoded;
+    loads.set(url, entry);
+    if (priority === "low") {
+      backgroundQueue.add(entry);
+      drainBackgroundQueue();
+    } else startImage(entry, priority);
+    return entry;
   }
   function assetUrl(src) {
     const revision = /^\.\.\/backgrounds\/dragon-city-\d{2}\.webp$/.test(src) ? cityVersion ?? version
       : /^\.\.\/(?:backgrounds\/ancient-magic-|sprites\/ancient-magic\/)/.test(src) ? ancientVersion ?? version
       : src === "swampKnight.webp" ? knightVersion ?? version
       : src === "lich-book.webp" ? bookVersion ?? version
+      : src === "coin.png" ? "2"
       : src.startsWith("menu-") ? menuVersion ?? version
       : /^(warrior|ranger|priest)(?:-|\.png$)/.test(src) ? heroVersion ?? version : version;
     return DIR + src + (revision ? "?v=" + encodeURIComponent(revision) : "");
   }
   const iconFile = id => DWR.CONFIG.skills[id]?.icon ?? "skills/" + id + ".webp";
-  const portraitFile = id => HERO_ATLASES[id] ? id + "-v2-portrait.webp" : id + ".png";
-  function done() { ready = true; cbs.splice(0).forEach(cb => cb()); }
-  const artIds = rooms => new Set(rooms.map(room => room.art ?? room.id));
+  const portraitFile = id => HEROES.includes(id) ? id + "-v2-portrait.webp" : id + ".png";
   const roomFile = art => typeof art === "string" ? "../backgrounds/" + art + ".webp" : "room" + art + ".jpg";
   const roomUrl = room => assetUrl(roomFile(room.art ?? room.id));
 
-  function preloadEnemyMotion(enemy, group) {
-    for (const model of enemy.motion ?? []) {
-      if (!img[model]) img[model] = loadOne(DWR.ForgeMotion.atlasFile(model), group);
+  function loadGroup(priority) {
+    const pending = new Set();
+    function add(target, id, src) {
+      const { image, decoded } = loadImage(src, priority);
+      pending.add(decoded);
+      target[id] = image;
+    }
+    return {
+      add,
+      sprite: (id, src = id + ".png") => add(img, id, src),
+      complete: () => Promise.all(pending)
+    };
+  }
+
+  function encounterKinds(room) {
+    const enemies = DWR.CONFIG.enemies;
+    const kinds = new Set(room.enemies);
+    if (room.fusion) kinds.add(room.fusion);
+    // Set обходит и добавленные при обходе виды, в том числе призывы призванных врагов.
+    for (const kind of kinds) {
+      const { dragon, summon } = enemies[kind];
+      if (dragon?.summon) kinds.add(dragon.summon.minion);
+      for (const minion of summon?.waves?.flat() ?? summon?.minions ?? []) kinds.add(minion);
+    }
+    return kinds;
+  }
+
+  function loadEnemy(group, kind, enemy) {
+    if (DWR.AncientMagicMotion.has(kind)) {
+      for (const id of DWR.AncientMagicMotion.files(kind)) group.sprite(id, DWR.AncientMagicMotion.file(id));
+    } else if (enemy.city) {
+      for (const id of DWR.CityMotion.files(kind)) group.sprite(id, DWR.CityMotion.file(id));
+    } else if (enemy.rift) {
+      group.sprite(kind, DWR.RiftMotion.atlasFile(kind));
+    } else if (enemy.motion) {
+      for (const model of enemy.motion) group.sprite(model, DWR.ForgeMotion.atlasFile(model));
+    } else if (enemy.spritePoses) {
+      group.sprite(kind, kind + "-poses.png");
+      if (enemy.fall) group.add(falls, kind, kind + "-fall.png");
+    } else {
+      group.sprite(kind);
+      const layers = enemyLayers[kind] ??= {};
+      group.add(layers, "body", kind + "-body.png");
+      group.add(layers, "arm", kind + "-arm.png");
+      if (!enemy.escape) group.add(falls, kind, kind + "-fall.png");
     }
   }
 
-  function preloadAncientMotion(kind, group) {
-    for (const id of DWR.AncientMagicMotion.files(kind)) {
-      if (!img[id]) img[id] = loadOne(DWR.AncientMagicMotion.file(id), group);
+  function loadHeroAtlas(group, id, action) {
+    group.sprite(id + "-" + action, id + "-v2-" + action + ".webp");
+  }
+
+  function loadFrames(group, id, count) {
+    const clip = frames[id] ??= [];
+    for (let i = 0; i < count; i++) group.add(clip, i, id + "-f" + (i + 1) + ".png");
+  }
+
+  function loadStatusIcon(group, id) {
+    const file = DWR.CONFIG.effects[id]?.icon;
+    if (file) group.add(statusIcons, id, file);
+  }
+
+  function loadRaidInterface(group, panel) {
+    group.sprite("map-boss");
+    group.sprite("map-chest");
+    group.sprite("coin");
+    group.sprite("cursor-target");
+    for (const id of HEROES) {
+      group.sprite(id, portraitFile(id));
+      loadHeroAtlas(group, id, "idle");
     }
+    for (const id of new Set(panel)) group.add(icons, id, iconFile(id));
   }
 
-  function preloadSwampBook() {
-    return swampBookLoad ??= new Promise(resolve => {
-      const group = { pending: 0, done: resolve };
-      img["lich-book"] = loadOne("lich-book.webp", group);
-      img["lich-book-comic"] = loadOne("../backgrounds/lich-book-comic.webp", group);
-    });
-  }
-
-  function preloadLocation(id) {
-    const config = DWR.CONFIG, location = config.locations[id];
-    if (!location?.loadOnSelect) return null;
-    if (!locationLoads.has(id)) {
-      const promise = new Promise(resolve => {
-        const group = { pending: 0, done: resolve };
-        const rooms = [...location.rooms, location.treasure].map(index => config.rooms[index]).filter(Boolean);
-        for (const art of artIds(rooms)) {
-          if (!img["room" + art]) img["room" + art] = loadOne(roomFile(art), group);
-        }
-        const kinds = new Set(rooms.flatMap(room => room.fusion ? [...room.enemies, room.fusion] : room.enemies));
-        for (const kind of [...kinds]) {
-          const enemy = config.enemies[kind], dragonSummon = enemy.dragon?.summon;
-          if (dragonSummon) kinds.add(dragonSummon.minion);
-          for (const minion of enemy.summon?.waves?.flat() ?? enemy.summon?.minions ?? []) kinds.add(minion);
-        }
-        for (const kind of kinds) {
-          const enemy = config.enemies[kind];
-          if (enemy.rift && !img[kind]) img[kind] = loadOne(DWR.RiftMotion.atlasFile(kind), group);
-          if (enemy.city) {
-            for (const id of DWR.CityMotion.files(kind)) {
-              if (!img[id]) img[id] = loadOne(DWR.CityMotion.file(id), group);
-            }
-          }
-          if (DWR.AncientMagicMotion.has(kind)) preloadAncientMotion(kind, group);
-          preloadEnemyMotion(enemy, group);
-          if (!enemy.spritePoses || img[kind]) continue;
-          img[kind] = loadOne(kind + "-poses.png", group);
-          if (enemy.fall) falls[kind] = loadOne(kind + "-fall.png", group);
-        }
-        if (group.pending === 0) resolve();
-      });
-      locationLoads.set(id, promise);
+  function loadPartyMotion(group, equipped, combat) {
+    loadHeroAtlas(group, "priest", "walk");
+    loadHeroAtlas(group, "ranger", "walk");
+    if (equipped.has("heal") || equipped.has("dispel") || equipped.has("massHeal")) {
+      loadHeroAtlas(group, "priest", "heal");
     }
-    const loaded = locationLoads.get(id);
-    // Прогресс мог сброситься после того, как локация уже попала в кэш.
-    return id === "swamp" && !DWR.State.locationCleared(id) ? Promise.all([loaded, preloadSwampBook()]) : loaded;
-  }
+    if (equipped.has("heal")) loadStatusIcon(group, "healWard");
+    if (!combat) return;
 
-  function preload() {
-    if (started) return;
-    started = true;
-    for (const s of SPRITES) img[s] = loadOne(s + ".png");
     for (const [id, actions] of Object.entries(HERO_ATLASES)) {
-      img[id] = loadOne(portraitFile(id));
-      for (const action of actions) img[id + "-" + action] = loadOne(id + "-v2-" + action + ".webp");
+      for (const action of actions) loadHeroAtlas(group, id, action);
     }
-    for (const id of Object.keys(DWR.CONFIG.skills)) icons[id] = loadOne(iconFile(id));
-    for (const [id, effect] of Object.entries(DWR.CONFIG.effects)) {
-      if (effect.icon) statusIcons[id] = loadOne(effect.icon);
+    group.sprite("arrow");
+    group.add(icons, "potion", iconFile("potion"));
+    if (equipped.has("hunterMark")) loadStatusIcon(group, "hunterMark");
+    if (equipped.has("fireball") || equipped.has("fireTornado")) loadHeroAtlas(group, "priest", "fire-cast");
+    if (equipped.has("multishot")) {
+      loadHeroAtlas(group, "ranger", "multishot");
+      group.sprite("arrow-multishot");
     }
-    // Загружаем прицел заранее, чтобы первое перетаскивание сразу сменило курсор.
-    loadOne("cursor-target.png");
-    const deferredRooms = new Set(Object.values(DWR.CONFIG.locations).filter(location => location.loadOnSelect)
-      .flatMap(location => [...location.rooms, location.treasure]));
-    const rooms = DWR.CONFIG.rooms.filter((room, index) => !deferredRooms.has(index));
-    const enemies = new Set(rooms.flatMap(room => room.enemies));
-    for (const [kind, enemy] of Object.entries(DWR.CONFIG.enemies)) {
-      if (DWR.AncientMagicMotion.has(kind)) {
-        if (enemies.has(kind)) preloadAncientMotion(kind);
-        continue;
+    if (equipped.has("preciseShot")) {
+      loadHeroAtlas(group, "ranger", "precise");
+      group.sprite("arrow-precise");
+    }
+  }
+
+  function loadRaidAssets(group, kinds) {
+    const panel = DWR.State.data.panel.filter(id => DWR.CONFIG.skills[id]);
+    const equipped = new Set(panel.filter(DWR.State.hasSkill));
+    const combat = !kinds || kinds.size > 0;
+    loadRaidInterface(group, panel);
+    loadPartyMotion(group, equipped, combat);
+    if (!combat) return;
+
+    const enemies = Array.from(kinds ?? [], kind => DWR.CONFIG.enemies[kind]);
+    const cityFireball = enemies.some(enemy => enemy.attack?.projectile === "cityFireball");
+    const riftFireball = enemies.some(enemy => enemy.rift?.moves?.includes("fireball"));
+    if (equipped.has("fireball") || cityFireball) loadFrames(group, "fireball-flight", 3);
+    if (equipped.has("fireball") || equipped.has("fireTornado") || equipped.has("bomb") || cityFireball || riftFireball) {
+      loadFrames(group, "fireball-impact", 5);
+    }
+  }
+
+  async function preload({ priority = "low" } = {}) {
+    const group = loadGroup(priority);
+    loadRaidAssets(group);
+    await group.complete();
+    ready = true;
+  }
+
+  async function preloadRoom(index, { priority = "high" } = {}) {
+    const { rooms, enemies, locations } = DWR.CONFIG;
+    const room = rooms[index];
+    if (!room) throw new RangeError("Неизвестная комната " + index);
+    const group = loadGroup(priority);
+    const art = room.art ?? room.id;
+    const kinds = encounterKinds(room);
+    const diary = kinds.has("swampLich") && !DWR.State.data.lichDiaryFound;
+    group.sprite("room" + art, roomFile(art));
+    for (const kind of kinds) {
+      const enemy = enemies[kind];
+      loadEnemy(group, kind, enemy);
+      if (enemy.buff) loadStatusIcon(group, enemy.buff.id);
+    }
+    if (room.chest) {
+      group.sprite("chest-v2");
+      group.sprite("rune");
+      if (index === locations.ancientMagic.treasure && !DWR.State.data.lichDiaryDeciphered) {
+        group.sprite("rune-manuscript", "rune-manuscript.webp");
       }
-      if (enemies.has(kind)) preloadEnemyMotion(enemy);
-      if (enemy.spritePoses || enemy.motion || enemy.rift || enemy.city) continue;
-      img[kind] = loadOne(kind + ".png");
-      enemyLayers[kind] = { body: loadOne(kind + "-body.png"), arm: loadOne(kind + "-arm.png") };
-      if (!enemy.escape) falls[kind] = loadOne(kind + "-fall.png");
     }
-    for (const id of artIds(rooms)) img["room" + id] = loadOne(roomFile(id));
-    for (const k in FRAMES) {
-      frames[k] = [];
-      for (let i = 1; i <= FRAMES[k]; i++) frames[k].push(loadOne(k + "-f" + i + ".png"));
+    if (diary) group.sprite("lich-book", "lich-book.webp");
+    loadRaidAssets(group, kinds);
+    await group.complete();
+    ready = true;
+
+    if (diary) {
+      const comic = loadImage("../backgrounds/lich-book-comic.webp", "low");
+      img["lich-book-comic"] = comic.image;
+      // Комикс понадобится при подборе книги. Экран повторит загрузку при необходимости.
+      comic.decoded.catch(() => {});
     }
   }
 
   return {
-    img, frames, enemyLayers, icons, statusIcons, walk, falls, assetUrl, roomUrl, preload, preloadLocation,
+    img, frames, enemyLayers, icons, statusIcons, walk, falls, assetUrl, roomUrl, preload, preloadRoom,
     iconUrl: id => assetUrl(iconFile(id)),
     portraitUrl: id => assetUrl(portraitFile(id)),
-    get ready() { return ready; },
-    onReady(cb, location) {
-      const extra = preloadLocation(location);
-      const complete = extra ? () => extra.then(cb) : cb;
-      if (ready) complete();
-      else {
-        cbs.push(complete);
-        preload();
-      }
-    }
+    get ready() { return ready; }
   };
 })();

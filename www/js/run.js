@@ -49,7 +49,8 @@ DWR.Run = (function () {
   const LOOT_ART = {
     coin: { size: 40, reach: 43, color: "#ffd07b" },
     potion: { size: 52, reach: 49, color: "#ff938a" },
-    "lich-book": { size: 94, height: 66, floorOffset: 12, reach: 53, color: "#ffd092" }
+    "lich-book": { size: 94, height: 66, floorOffset: 12, reach: 53, color: "#ffd092", prompt: "Открыть книгу лича" },
+    "rune-manuscript": { size: 96, height: 64, floorOffset: 8, reach: 54, color: "#ffe2a6", prompt: "Подобрать манускрипт" }
   };
   const lootFloorY = art => FLOOR + 2 + (art.floorOffset ?? 0);
   const POTION_PICKUP_DELAY = 0.24;
@@ -108,9 +109,10 @@ DWR.Run = (function () {
   };
   for (const art of Object.values(CAST_ART)) if (art[2]) art[2] = new Path2D(art[2]);
   CAST_ART.swampSmash = ["Сокрушающий удар", ...CAST_ART.smash.slice(1)];
+  const brokenShield = new Path2D("M5 5l6-2-1 6 3 2-3 4 2 6c-5-2-8-6-8-10zm9-2 6 2v6c0 4-2 7-5 9l-1-5 3-4-4-3z");
   const STATUS_PATH = {
     orcWarCry: CAST_ART.orcWarCry[2], orcGuard: CAST_ART.orcGuard[2],
-    orcExposed: new Path2D("M5 5l6-2-1 6 3 2-3 4 2 6c-5-2-8-6-8-10zm9-2 6 2v6c0 4-2 7-5 9l-1-5 3-4-4-3z"),
+    orcExposed: brokenShield, dragonExposed: brokenShield,
     bleeding: new Path2D("M12 3c0 4 7 10 7 14a7 7 0 0 1-14 0c0-4 7-10 7-14zM8 17q0 3 3 4"),
     healBarrier: new Path2D("M12 3l8 3v5q0 7-8 10-8-3-8-10V6zM12 7v8m-4-4h8"),
     burning: CAST_ART.furnace[2], ember: CAST_ART.furnace[2], whelpBurn: CAST_ART.furnace[2],
@@ -165,7 +167,7 @@ DWR.Run = (function () {
     const location = DWR.CONFIG.locations[id];
     if (treasureOnly) return [location.treasure];
     const seq = location.rooms.slice();
-    if (DWR.State.treasureUnopened(id)) seq.push(location.treasure);
+    if (DWR.State.treasureUnopened(id) || DWR.State.runeManuscriptAvailable(id)) seq.push(location.treasure);
     return seq;
   }
 
@@ -179,6 +181,7 @@ DWR.Run = (function () {
       location, treasureOnly, seq, roomIdx: 0,
       battleSpeed: 1, maxSpeed,
       phase: "fadein", phaseT: 0,          // fadein | room | fadeout | wipeDelay
+      nextRoomReady: false,
       items: [], floaters: [], auras: [], explosions: [], beams: [], meleeImpacts: [], deaths: new Map(), landingLoot: new Set(),
       runCoins: 0, runRunes: 0, baseEnemyLoot: 0, coinBonusCarry: 0, tempPanel,
       chestOpened: false, chestRect: { x: 532, y: FLOOR - 132, w: 170, h: 132 },
@@ -195,7 +198,7 @@ DWR.Run = (function () {
   function chestLocked() {
     return curRoom().chest && !R.chestOpened && !DWR.State.treasureAvailable(R.location);
   }
-  const isLichBook = item => item.type === "lich-book";
+  const isStoryLoot = item => Boolean(LOOT_ART[item.type].prompt);
   function locationLoot() { return DWR.CONFIG.locations[R.location].loot; }
   function hasFrozenHero() {
     return R.sim.heroOrder.some(id => {
@@ -248,7 +251,7 @@ DWR.Run = (function () {
       !R.sim.attacks.some(attack => attack.target.id && !attack.resolved &&
         (attack.target.alive || attack.kind === "riftFireball" || attack.kind === "dryadSpore")) &&
       !R.sim.tornadoes.some(tornado => !tornado.caster.id) &&
-      !R.items.some(isLichBook) &&
+      !R.items.some(isStoryLoot) &&
       (!curRoom().chest || R.chestOpened || chestLocked());
   }
 
@@ -277,6 +280,7 @@ DWR.Run = (function () {
 
   function loadRoom(i) {
     R.roomIdx = i;
+    R.nextRoomReady = false;
     R.phase = "fadein"; R.phaseT = 0; R.items = []; R.explosions = [];
     R.deaths.clear();
     R.landingLoot.clear();
@@ -354,7 +358,7 @@ DWR.Run = (function () {
   const EXPLOSION_SECONDS = 0.52;
 
   function update(dt) {
-    if (R.menu) return;
+    if (R.menu || waitingForRoom()) return;
     R.time += dt;
     // визуальные таймеры
     for (const [u, t] of R.flash) if (t > 0) R.flash.set(u, t - dt);
@@ -389,6 +393,9 @@ DWR.Run = (function () {
       R.phaseT += dt;
       if (R.phaseT >= DWR.CONFIG.fadeSec) {
         R.phase = "room";
+        const next = R.seq[R.roomIdx + 1];
+        // Запрашиваем только соседнюю комнату. При сбое переход повторит загрузку.
+        if (next !== undefined) DWR.Assets.preloadRoom(next, { priority: "low" }).catch(() => {});
         if (curRoom().boss && DWR.Sim.inBattle(R.sim)) DWR.State.reachRaidBoss();
         recordEncounters();
       }
@@ -407,7 +414,7 @@ DWR.Run = (function () {
           finalize(DWR.State.locationCleared(R.location) ? "win" : "explored");
           return;
         }
-        loadRoom(R.roomIdx + 1);
+        if (R.nextRoomReady) loadRoom(R.roomIdx + 1);
       }
       return;
     }
@@ -445,10 +452,11 @@ DWR.Run = (function () {
         if (ev.boss) DWR.State.completeLocation(R.location);
       }
       if (ev.type === "bossEscaped") {
-        const firstSwampVictory = ev.unit.kind === "swampLich" && !DWR.State.locationCleared(R.location);
         DWR.State.completeLocation(R.location);
         dropLoot(ev.unit);
-        if (firstSwampVictory) spawnItem("lich-book", ev.unit.x + 112);
+        if (ev.unit.kind === "swampLich" && DWR.State.lichDiaryAvailable(R.location)) {
+          spawnItem("lich-book", ev.unit.x + 112);
+        }
         floater(ev.unit.x, FLOOR - ev.unit.h - 8, "Лич скрылся", ev.unit.def.escape.tint);
       }
       if (ev.type === "heroDead") {
@@ -487,6 +495,7 @@ DWR.Run = (function () {
       else if (f.type === "status") {
         R.auras.push({ unit: f.unit, t: 0.55, status: f.id });
         if (f.id === "kragRage") floater(f.unit.x, FLOOR - f.unit.h * 0.6, "Броня разбита", "#ffba83");
+        if (f.id === "dragonExposed") floater(f.unit.x, FLOOR - f.unit.h * 0.6, "Дракон уязвим", DWR.CONFIG.effects[f.id].color);
       }
       else if (f.type === "necroticBeam") R.beams.push({ ...f, t: 0 });
       else if (f.type === "howl") {
@@ -531,6 +540,7 @@ DWR.Run = (function () {
       else if (f.type === "swampPhase") {
         floater(f.unit.x, FLOOR - f.unit.h * 0.59, "Призыв ускоряется", CAST_ART.swampSummon[1]);
       }
+      else if (f.type === "swampVolleyShielded") floater(f.unit.x, FLOOR - f.unit.h * 0.65, "Сфера погасла", "#a9f3dd");
       else if (f.type === "absorb") floater(f.unit.x, FLOOR - f.unit.h - 22,
         "Щит поглотил " + f.amount.toLocaleString("ru-RU", { maximumFractionDigits: 2 }), "#c9e9ff");
       else if (["dispel", "massHeal", "tornadoHit", "bombImpact", "noiseBombImpact", "righteousFury", "sacrificeRedirect"].includes(f.type)) {
@@ -568,14 +578,14 @@ DWR.Run = (function () {
   }
 
   const nearLoot = (p, it) => Math.hypot(it.x - p.x, it.y - p.y) <=
-    LOOT_ART[it.type].reach + (isLichBook(it) ? 0 : R.sim.stats.lootReach);
+    LOOT_ART[it.type].reach + (isStoryLoot(it) ? 0 : R.sim.stats.lootReach);
 
-  // Книгу открывает игрок. Зелье без места остаётся на полу и доступно для перетаскивания.
+  // Сюжетные предметы подбирает игрок. Зелье без места остаётся на полу и доступно для перетаскивания.
   function collectSquadLoot() {
     const reach = PICKUP_REACH + R.sim.stats.lootReach;
     for (let i = R.items.length - 1; i >= 0; i--) {
       const item = R.items[i];
-      if (!item.grounded || isLichBook(item) || item === R.aim?.item) continue;
+      if (!item.grounded || isStoryLoot(item) || item === R.aim?.item) continue;
       if (R.sim.heroOrder.some(id => {
         const hero = R.sim.heroes[id];
         return hero.alive && Math.abs(hero.x - item.x) <= reach;
@@ -589,7 +599,7 @@ DWR.Run = (function () {
     const reach = SWIPE_REACH + R.sim.stats.lootReach;
     for (let i = R.items.length - 1; i >= 0; i--) {
       const item = R.items[i];
-      if (item.grounded && !isLichBook(item) && Math.hypot(item.x - p.x, item.y - p.y) <= reach) pickUp(item);
+      if (item.grounded && !isStoryLoot(item) && Math.hypot(item.x - p.x, item.y - p.y) <= reach) pickUp(item);
     }
   }
 
@@ -726,20 +736,27 @@ DWR.Run = (function () {
       return;
     }
     if (canAdvance() && nextTargetAt(x, y)) {
-      if (isTouch && !reducedMotion.matches) R.march = { gathered: false };
-      else goNextRoom();
+      if (isTouch && !reducedMotion.matches) {
+        const positions = R.sim.heroOrder.map(id => R.sim.heroes[id].x);
+        R.march = { gathered: false, positions };
+      } else goNextRoom();
       return;
     }
     const p = worldPoint(x, y);
     if (p && curRoom().chest && !R.chestOpened && inRect(p.x, p.y, R.chestRect)) { openChest(); return; }
-    const book = p && R.items.find(item => isLichBook(item) && item.grounded && nearLoot(p, item));
-    if (book) {
-      R.items.splice(R.items.indexOf(book), 1);
-      DWR.Audio.play("chest", book.x);
-      DWR.showScreen("lich-book");
+    const item = p && R.items.find(it => isStoryLoot(it) && it.grounded && nearLoot(p, it));
+    if (!item) {
+      if (isTouch) collectTouchLoot(x, y);
       return;
     }
-    if (isTouch) collectTouchLoot(x, y);
+    const S = DWR.State;
+    const isDiary = item.type === "lich-book";
+    const take = isDiary ? S.takeLichDiary : S.takeRuneManuscript;
+    if (!take(R.location)) return;
+    R.items.splice(R.items.indexOf(item), 1);
+    DWR.Audio.play("chest", item.x);
+    if (isDiary) DWR.showScreen("lich-book");
+    else toast(S.data.lichDiaryFound ? "Манускрипт найден. Дневник Лича расшифрован" : "Манускрипт найден");
   }
 
   function useInstantSkill(id) {
@@ -906,19 +923,46 @@ DWR.Run = (function () {
     DWR.Audio.play("door");
     // перед уходом: неподнятое остаётся лежать (пропадёт с комнатой)
     R.phase = "fadeout"; R.phaseT = 0;
+    const raid = R, next = raid.seq[raid.roomIdx + 1];
+    if (next !== undefined) {
+      DWR.Assets.preloadRoom(next).then(() => { raid.nextRoomReady = true; }, () => {
+        if (R !== raid) return;
+        R.phase = "room";
+        // Если отряд уже прошёл за край, вернём его к началу проходки.
+        if (R.march) {
+          R.sim.heroOrder.forEach((id, i) => {
+            const hero = R.sim.heroes[id];
+            if (hero.alive) {
+              hero.x = R.march.positions[i];
+              hero.walking = false;
+            }
+          });
+          R.march = null;
+        }
+        toast("Комната не загрузилась. Нажмите «В бой» ещё раз");
+        updateCursor(DWR.Input.x, DWR.Input.y);
+      });
+    }
     updateCursor(DWR.Input.x, DWR.Input.y);
   }
   function openChest() {
     if (chestLocked()) { toast("Сундук откроется после победы над боссом"); return; }
-    if (R.chestOpened || !DWR.State.openTreasure(R.location)) return;
+    if (R.chestOpened) return;
+    const S = DWR.State;
+    const manuscript = S.runeManuscriptAvailable(R.location);
+    const firstOpening = S.openTreasure(R.location);
+    if (!firstOpening && !manuscript) return;
     R.chestOpened = true;
-    R.runRunes++;
-    const L = DWR.CONFIG.loot;
     const x = R.chestRect.x + R.chestRect.w / 2;
     DWR.Audio.play("chest", x);
+    if (manuscript) {
+      R.items.push({ type: "rune-manuscript", x, y: R.chestRect.y + 44, vx: 260, vy: -235, grounded: false });
+    }
+    if (!firstOpening) return;
+    R.runRunes++;
     R.runeDrop = { x, y: R.chestRect.y + 29, since: R.time };
     floater(x, R.chestRect.y - 4, "+1 руна навыка", "#ddd3ff");
-    const coins = locationLoot()?.chest ?? L.coinPerChest;
+    const coins = locationLoot()?.chest ?? DWR.CONFIG.loot.coinPerChest;
     for (let left = coins; left > 0; left -= 6) spawnItem("coin", x, Math.min(6, left));
   }
   function skillNotice(id) {
@@ -938,7 +982,6 @@ DWR.Run = (function () {
   }
 
   function menuClick(x, y) {
-    x -= extraWidth / 2;
     if (R.menu === "retreat" && inRect(x, y, RETREAT_CONFIRM.yes)) {
       finalize("retreat");
     } else if (inRect(x, y, R.menu === "retreat" ? RETREAT_CONFIRM.no : PAUSE_CLOSE)) {
@@ -1006,7 +1049,9 @@ DWR.Run = (function () {
     else {
       const battle = DWR.Sim.inBattle(R.sim);
       const warrior = R.sim.heroes.warrior;
-      const status = R.phase === "fadeout" || R.march ? "Переход между комнатами"
+      const storyLoot = R.items.find(isStoryLoot);
+      const status = waitingForRoom() ? "Загрузка комнаты…"
+        : R.phase === "fadeout" || R.march ? "Переход между комнатами"
         : hasEscapingBoss() ? "Лич открывает портал"
         : R.sim.fusion?.delay > 0 || R.sim.enemies.some(enemy => enemy.rift?.motion?.name === "merge") ? "Слияние стихий"
         : !battle && hasFrozenHero() ? "Герой оттаивает"
@@ -1016,7 +1061,7 @@ DWR.Run = (function () {
         : !battle && hasFinishingDeath() ? "Завершение боя"
         : !battle && warrior.alive && warrior.returnToFormation ? "Отряд перестраивается"
         : R.sim.tornadoes.some(tornado => !tornado.caster.id) && !battle ? "Огненный вихрь ещё действует"
-        : R.items.some(isLichBook) ? "Откройте книгу лича"
+        : storyLoot ? LOOT_ART[storyLoot.type].prompt
         : curRoom().chest ? (chestLocked() ? "Сундук заперт" : "Откройте сундук") : "Бой в комнате";
       text(ctx, status, width - 59, 593, "14px", "#b0aaba", "right");
     }
@@ -1057,7 +1102,7 @@ DWR.Run = (function () {
 
   function drawChest(ctx) {
     const r = R.chestRect, x = r.x + r.w / 2;
-    shadow(ctx, x, r.w * 0.37);
+    standingShadow(ctx, x, r.w * 0.37, r.w * 0.44);
     const img = DWR.Assets.img["chest-v2"];
     if (img?.naturalWidth) {
       // Обе позы имеют общую опору на нижней границе кадра.
@@ -1116,6 +1161,12 @@ DWR.Run = (function () {
   function shadow(ctx, x, w, y = FLOOR + 6, h = 10) {
     ctx.fillStyle = "rgba(0,0,0,0.35)";
     ctx.beginPath(); ctx.ellipse(x, y, w, h, 0, 0, 7); ctx.fill();
+  }
+
+  function standingShadow(ctx, x, radius, contactRadius) {
+    // На плитах сокровищницы тень примыкает к подошвам и обеим ножкам сундука.
+    if (curRoom().contactShadows) shadow(ctx, x, contactRadius, FLOOR + 1, 4);
+    else shadow(ctx, x, radius);
   }
 
   const showsBossName = e => e.boss && (e.def.spritePoses || e.def.motion || e.def.rift || e.def.dragon ||
@@ -1207,7 +1258,7 @@ DWR.Run = (function () {
       p.pose = "walk";
       p.poseT = progress;
     }
-    if (h.alive) shadow(ctx, h.x, 52);
+    if (h.alive) standingShadow(ctx, h.x, 52, 40);
     else if (curRoom().floorY !== undefined && p.poseT > 0.7) {
       ctx.save();
       ctx.globalAlpha *= (p.poseT - 0.7) / 0.3;
@@ -1246,6 +1297,24 @@ DWR.Run = (function () {
     }
   }
 
+  function drawVolleySummons(ctx, adds) {
+    ctx.save();
+    ctx.lineJoin = "round";
+    for (const add of adds) {
+      if (!add.alive) continue;
+      const floor = FLOOR + DWR.Sim.bypassFloorOffset(add);
+      const radius = add.h * 0.25;
+      ctx.beginPath(); ctx.ellipse(add.x, floor, radius, radius * 0.24, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = CAST_ART.swampVolley[1]; ctx.lineWidth = 2.5; ctx.stroke();
+      const top = floor - add.h - DWR.Sim.airLift(add) - 17;
+      ctx.beginPath(); ctx.moveTo(add.x - 8, top - 10); ctx.lineTo(add.x + 8, top - 10);
+      ctx.lineTo(add.x, top); ctx.closePath();
+      ctx.fillStyle = CAST_ART.swampVolley[1]; ctx.fill();
+      ctx.strokeStyle = "#34222a"; ctx.lineWidth = 2; ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   function drawCastBars(ctx) {
     const rows = [], w = 142, h = 21, iconSize = 25, total = w + iconSize + 5;
     for (const e of R.sim.enemies) {
@@ -1256,6 +1325,7 @@ DWR.Run = (function () {
       const key = e.deathBurst ? "sealDeathBurst" : e.furnaceCast ? "furnace" : e.ritual ? (e.def.swamp ? "swampSummon" : e.ritual.kind)
         : DWR.AncientMagicMotion.attackKey(e) ?? DWR.Sim.specialAttackKey(e);
       if (!CAST_ART[key]) continue;
+      if (key === "swampVolley" && !attack.hit) drawVolleySummons(ctx, attack.volleyAdds);
       const progress = Math.min(1, e.deathBurst ? e.deathBurst.elapsed / e.def.deathBurst.windup
         : e.furnaceCast ? e.furnaceCast.elapsed / e.def.furnace.duration
         : e.ritual ? e.ritual.t / e.ritual.duration : attack.t / attack.windup);
@@ -1445,7 +1515,7 @@ DWR.Run = (function () {
         ctx.globalAlpha = 1;
       }
       if (status.stacks) text(ctx, String(status.stacks), x + size - 3, y + size - 3, "600 12px", "#fff5de", "right");
-      else if (status.id === "swampMark") text(ctx, String(Math.ceil(status.left)), x + size - 3, y + size - 3,
+      else if (status.id === "swampMark" || status.id === "dragonExposed") text(ctx, String(Math.ceil(status.left)), x + size - 3, y + size - 3,
         "700 14px", "#fff5f5", "right");
     }
     ctx.restore();
@@ -1872,8 +1942,8 @@ DWR.Run = (function () {
       const art = LOOT_ART[it.type];
       const { size, height = size, color } = art;
       const floorY = lootFloorY(art);
-      const bookOnFloor = isLichBook(it) && it.grounded;
-      if (bookOnFloor) shadow(ctx, it.x, size * 0.43, floorY - 5, 7);
+      const storyOnFloor = art.prompt && it.grounded;
+      if (storyOnFloor) shadow(ctx, it.x, size * 0.43, floorY - 5, 7);
       if (p && it.grounded && nearLoot(p, it)) {
         ctx.fillStyle = color + "32";
         ctx.beginPath(); ctx.ellipse(it.x, floorY, size * 0.54, 7, 0, 0, Math.PI * 2); ctx.fill();
@@ -1883,8 +1953,8 @@ DWR.Run = (function () {
         const image = DWR.Assets.img[it.type];
         if (image?.naturalWidth) ctx.drawImage(image, it.x - size / 2, it.y - height / 2, size, height);
       }
-      if (bookOnFloor) {
-        text(ctx, "Открыть книгу", it.x, it.y - height / 2 - 4, "600 16px", color, "center");
+      if (storyOnFloor) {
+        text(ctx, art.prompt, it.x, it.y - height / 2 - 4, "600 16px", color, "center");
       }
     }
     const rune = DWR.Assets.img.rune;
@@ -2710,9 +2780,14 @@ DWR.Run = (function () {
       (DWR.Sim.inBattle(R.sim) || hasEscapingBoss()) ? R.battleSpeed : 1;
   }
 
+  function waitingForRoom() {
+    return R.phase === "fadeout" && R.phaseT >= DWR.CONFIG.fadeSec &&
+      R.roomIdx + 1 < R.seq.length && !R.nextRoomReady;
+  }
+
   function frame(dt, elapsed = dt) {
     if (!R) return;
-    if (R.phase !== "wipeDelay" && !R.sim.over && !R.menu && !document.hidden) DWR.State.advanceRaidTime(elapsed);
+    if (R.phase !== "wipeDelay" && !waitingForRoom() && !R.sim.over && !R.menu && !document.hidden) DWR.State.advanceRaidTime(elapsed);
     if (!DWR.Run._frameCtx)
       DWR.Run._frameCtx = document.getElementById("game-canvas").getContext("2d");
     const ctx = DWR.Run._frameCtx;
