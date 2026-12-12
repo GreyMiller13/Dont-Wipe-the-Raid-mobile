@@ -98,7 +98,7 @@ DWR.Upgrade = (function () {
     magnet: "M4 4h5v10a3 3 0 0 0 6 0V4h5v10a8 8 0 0 1-16 0zM4 8h5m6 0h5"
   };
   const glyphs = new Map();
-  const camera = { x: 0, y: 0, scale: 1, overview: true };
+  const camera = { x: 0, y: 0, scale: 1, overview: false };
   let selectedId = null;
   let pinned = false;
   let world;
@@ -302,8 +302,47 @@ DWR.Upgrade = (function () {
     }).join("");
   }
 
+  const activePriority = ["preciseShot", "block", "fireball", "massHeal", "bomb", "noiseBomb", "dispel", "fireTornado", "sacrifice", "powerStrike"];
+  // Пороги определяют только порядок подсказок. Доступность и цена всегда берутся из состояния игры.
+  const rankGoals = [
+    { wHp: 2, rDmg: 3, wDmg: 2, healPow: 2 },
+    { healPow: 3, wDmg: 3, wHp: 3, potionStock: 1, rSpeed: 1, panelSlots: 1 },
+    { wHp: 5, rDmg: 5, wDmg: 4, rSpeed: 2, wArmor: 1, healHaste: 1, healPow: 4, rPrecision: 1 },
+    { healPow: 5, rDmg: 6, rSpeed: 3, wDmg: 5, wHp: 6, healWard: 1, wTempo: 1, rHp: 1, pHp: 1, rPrecision: 2, panelSlots: 2 },
+    { potionStock: 2, healHaste: 2, fireballUnlock: 1, wArmor: 2, preciseBoss: 1, rSpeed: 4, rDmg: 7, wDmg: 6, wHp: 7, healPow: 6 },
+    { rDmg: 8, healHaste: 3, wHp: 8, wTempo: 2, panelSlots: 3, wDmg: 7, rHp: 2, pHp: 2, fireDmg: 2, blockDur: 1, wRageKill: 2, rFocusKill: 2, potionStock: 3 },
+    { wHp: 9, rDmg: 9, wDmg: 8, rSpeed: 5, preciseBoss: 2, manaOnKill: 2, manaOnRoom: 2, panelSlots: 4, healPow: 7, healHaste: 4, noiseBombStock: 1, rHp: 3, pHp: 3, wArmor: 3, manaPool: 2, manaRegen: 1 },
+    { panelSlots: 5, wHp: 10, rDmg: 10, wDmg: 9, wTempo: 3, potionStock: 4, rSpeed: 6, healPow: 8, rFocusRegen: 1, blockDur: 2, fireDmg: 3, potionStr: 2, noiseBombStock: 2, manaRegen: 3 },
+    { rSpeed: 7, healWard: 2, healPow: 9, pHp: 4, rHp: 4, rPrecision: 3, wDmg: 10, wArmor: 4, rFocusRegen: 2, manaOnRoom: 3, wRageRegen: 2, fireDmg: 4 },
+    { healPow: 10, preciseBoss: 4, rPrecision: 4, rCrit: 3, wCrit: 3, potionStock: 5, wTempo: 4, blockHeal: 2, healWard: 4, rDmgMastery: 2, wHpMastery: 2, massHealPower: 1, noiseBombStock: 3, fireTornadoDamage: 3, rFocusRegen: 3, rPrecisionMastery: 2, healBarrier: 2, wBossGuard: 2, manaPool: 4, fireDmg: 5, fireballHaste: 4, wDmgMastery: 2, rSpeed: 10 }
+  ];
+
+  function renderSuggestions() {
+    const choices = new Set();
+    function offer(id, target = Infinity) {
+      if (choices.size < 3 && world.skills.has(id) && S.nodeCount(id) < target && S.nodeBuyable(id)) choices.add(id);
+    }
+    for (const id of activePriority) offer(id);
+    for (const goal of rankGoals) {
+      if (choices.size === 3) break;
+      for (const [id, rank] of Object.entries(goal)) offer(id, rank);
+    }
+    for (const id of world.skills.keys()) offer(id);
+    if (!choices.size) return '<p class="up-no-suggestions">Сейчас нет доступных покупок. Выберите навык на карте, чтобы посмотреть условия.</p>';
+    return `<section class="up-suggestions" aria-label="Рекомендации">
+      <div><strong>Можно изучить</strong><small>Нажмите для просмотра</small></div>
+      ${[...choices].map(id => {
+        const node = S.nodeDef(id), owner = world.skills.get(id).owner;
+        const rune = S.nodeCurrency(id) === "runes";
+        return `<button class="btn up-suggestion" data-suggestion="${id}" style="--branch:${COLORS[owner].color}">
+          ${skillIcon(node, owner)}<span>${escapeHtml(node.name)}<small>${escapeHtml(world.branches[owner].name)} · ранг ${S.nodeCount(id) + 1} из ${node.max}</small></span>
+          <b><img src="${DWR.Assets.assetUrl(rune ? "rune.png" : "coin.png")}" alt="${rune ? "Руны" : "Монеты"}"> ${S.nodePrice(id).toLocaleString("ru-RU")}</b>
+        </button>`;
+      }).join("")}</section>`;
+  }
+
   function renderDetails() {
-    if (!selectedId) return "";
+    if (!selectedId) return renderSuggestions();
     const node = S.nodeDef(selectedId);
     const skill = world.skills.get(selectedId);
     const { owner, group, subgroup } = skill;
@@ -321,13 +360,20 @@ DWR.Upgrade = (function () {
     } else {
       const price = S.nodePrice(node.id), buyable = S.nodeBuyable(node.id), rune = S.nodeCurrency(node.id) === "runes";
       const label = buyable ? (pinned ? (rune ? "Открыть" : "Купить") : "Закрепите навык")
-        : rune ? "Нужна руна" : "Не хватает монет";
+        : rune ? "Нужна руна" : `Не хватает ${(price - S.data.coins).toLocaleString("ru-RU")}`;
       action = `<button class="btn btn-gold up-buy"${pinned && buyable ? "" : " disabled"}>${label}
         <span><img src="${DWR.Assets.assetUrl(rune ? "rune.png" : "coin.png")}" alt="${rune ? "Руны навыков" : "Монеты"}">${price.toLocaleString("ru-RU")}</span></button>`;
     }
     const upcoming = skill.children.filter(child => child.locked).map(child => S.nodeDef(child.id));
     const nextRank = Math.min(...upcoming.map(child => child.requiresLevel));
     const nextNames = upcoming.filter(child => child.requiresLevel === nextRank).map(child => escapeHtml(child.name));
+    const skillId = node.effect.unlockSkill;
+    if (skillId && S.hasSkill(skillId)) {
+      const slot = S.data.panel.indexOf(skillId);
+      const position = slot >= 0 ? `На панели · клавиша ${escapeHtml(S.data.settings.skillHotkeys[slot].label)}`
+        : S.data.panel.includes(null) ? "Добавьте в «Панели навыков»" : "Панель полна · замените навык в «Панели навыков»";
+      action = `<div class="up-equipped">${action}<small>${position}</small></div>`;
+    }
     return `<section class="up-detail" style="--branch:${theme.color};--branch-line:${theme.line}">
       <div class="up-detail-name"><p class="up-detail-path">${path.map(escapeHtml).join(" · ")}</p>
         <h3>${skillIcon(node, owner)}${escapeHtml(node.name)}</h3></div>
@@ -335,11 +381,12 @@ DWR.Upgrade = (function () {
       <div class="up-detail-rank">
         <label for="up-rank">Уровень <strong>${count} / ${node.max}</strong></label>
         <progress id="up-rank" max="${node.max}" value="${count}"></progress>
+        <button class="btn up-dismiss" type="button" title="Закрыть карточку (Esc)">К подсказкам</button>
       </div>${action}
       ${nextNames.length ? `<p class="up-next"><strong>${nextNames.length === 1 ? "Откроется" : "Откроются"} на ранге ${nextRank}</strong> · ${nextNames.join(" · ")}</p>` : ""}</section>`;
   }
 
-  function bindCamera(screen) {
+  function bindCamera(screen, initial, showNode) {
     const map = screen.querySelector(".up-map"), canvas = map.querySelector(".up-world");
     const zoomOut = screen.querySelector(".up-zoom-out"), zoomIn = screen.querySelector(".up-zoom-in");
     const zoomStep = 1.2, maxScale = 1.85;
@@ -360,6 +407,21 @@ DWR.Upgrade = (function () {
       camera.y = (map.clientHeight - world.height * camera.scale) / 2;
       camera.overview = true;
       paint();
+    }
+    function centerOn(x, y, scale) {
+      camera.overview = false;
+      camera.scale = Math.max(fitScale(), scale);
+      camera.x = map.clientWidth / 2 - x * camera.scale;
+      camera.y = map.clientHeight / 2 - y * camera.scale;
+      paint();
+    }
+    function startView() {
+      // Положение врождённых навыков меняется при раскрытии соседних ветвей.
+      const innate = [...world.skills.values()].filter(node => DWR.CONFIG.skills[node.id]?.innate);
+      const ys = innate.map(node => node.y);
+      const top = Math.min(...ys), bottom = Math.max(...ys);
+      const scale = (map.clientHeight - 32) / (bottom - top + NODE_SIZE);
+      centerOn(world.root.x, (top + bottom) / 2, Math.min(0.8, Math.max(0.3, scale)));
     }
     function zoomAt(factor, x, y) {
       const next = clamp(camera.scale * factor, fitScale(), maxScale);
@@ -487,8 +549,26 @@ DWR.Upgrade = (function () {
     zoomOut.addEventListener("click", () => zoomAroundCenter(1 / zoomStep));
     zoomIn.addEventListener("click", () => zoomAroundCenter(zoomStep));
     screen.querySelector(".up-fit").addEventListener("click", fitWorld);
-    if (camera.overview) fitWorld();
+    for (const button of screen.querySelectorAll("[data-branch]")) {
+      button.addEventListener("click", event => {
+        const branch = world.branches[button.dataset.branch];
+        const target = branch.children.reduce((nearest, node) =>
+          Math.abs(node.y - branch.y) < Math.abs(nearest.y - branch.y) ? node : nearest);
+        // Короткие ветки показываем целиком, на больших сохраняем читаемый размер узлов.
+        const nodes = [...world.skills.values()].filter(node => node.owner === branch.owner);
+        const top = Math.min(...nodes.map(node => node.y));
+        const bottom = Math.max(...nodes.map(node => node.y));
+        const scale = (map.clientHeight - 32) / (bottom - top + NODE_SIZE);
+        centerOn(target.x, scale >= 0.55 ? (top + bottom) / 2 : branch.y, clamp(scale, 0.55, 0.8));
+        const socket = canvas.querySelector(`[data-node="${target.id}"]`);
+        if (event.detail === 0) socket.focus({ preventScroll: true });
+        showNode(socket);
+      });
+    }
+    if (initial) startView();
+    else if (camera.overview) fitWorld();
     else paint();
+    return node => centerOn(node.x, node.y, 0.9);
   }
 
   function bindHelp(page) {
@@ -502,7 +582,10 @@ DWR.Upgrade = (function () {
     }
     button.addEventListener("click", () => show(toast.hidden));
     page.addEventListener("keydown", event => {
-      if (event.key === "Escape" && !toast.hidden) show(false);
+      if (event.key === "Escape" && !toast.hidden) {
+        event.preventDefault();
+        show(false);
+      }
     });
   }
 
@@ -532,12 +615,12 @@ DWR.Upgrade = (function () {
   }
 
   function redraw() {
-    const previous = world?.skills.get(selectedId) ?? world?.root;
+    let previous = world?.skills.get(selectedId) ?? world?.root;
     world = layoutWorld();
     if (selectedId && !world.skills.has(selectedId)) {
       selectedId = null;
       pinned = false;
-      camera.overview = true;
+      previous = null;
     }
     if (previous && !camera.overview) {
       // При открытии ветви выбранный узел остаётся на том же месте экрана.
@@ -550,9 +633,12 @@ DWR.Upgrade = (function () {
       <main class="up-page up-tree-page">
         <header class="up-header">
           <h2 class="scr-h2">Дерево навыков</h2>
+          <div class="up-branches" role="group" aria-label="Перейти к ветке">
+            ${Object.entries(world.branches).map(([owner, branch]) =>
+              `<button class="btn" data-branch="${owner}" style="--branch:${COLORS[owner].color}">${escapeHtml(branch.name)}</button>`).join("")}
+          </div>
           <div class="up-map-controls" role="group" aria-label="Управление картой">
-            <div class="up-zoom-controls" role="group" aria-labelledby="up-zoom-label">
-              <span id="up-zoom-label">Масштаб</span>
+            <div class="up-zoom-controls" role="group" aria-label="Масштаб">
               <button type="button" class="btn up-zoom-out" aria-label="Уменьшить масштаб" title="Уменьшить масштаб"><span class="up-zoom-icon" aria-hidden="true"></span></button>
               <button type="button" class="btn up-zoom-in" aria-label="Увеличить масштаб" title="Увеличить масштаб"><span class="up-zoom-icon" aria-hidden="true"></span></button>
             </div>
@@ -562,7 +648,7 @@ DWR.Upgrade = (function () {
               <div class="up-help-toast" id="up-help-toast" role="status" hidden>
                 <p>Кнопки «−», «+» и колесо мыши меняют масштаб.</p>
                 <p>Зажмите ЛКМ и потяните, чтобы переместиться.</p>
-                <p>ЛКМ по навыку закрепляет карточку, ПКМ снимает фиксацию.</p>
+                <p>ЛКМ закрепляет карточку. ПКМ или Esc возвращает подсказки.</p>
               </div>
             </div>
           </div>
@@ -578,17 +664,16 @@ DWR.Upgrade = (function () {
             <button class="btn up-back">Назад</button>
           </div>
         </header>
+        <div class="up-details" id="up-details">${renderDetails()}</div>
         <div class="up-map" tabindex="0" role="region" aria-label="Карта навыков">
           <div class="up-world" style="width:${world.width}px;height:${world.height}px;--node-size:${NODE_SIZE}px">
             <canvas class="up-links" aria-hidden="true" width="${world.width * 2}" height="${world.height * 2}"></canvas>${renderWorld()}
           </div>
         </div>
-        <div class="up-details" id="up-details">${renderDetails()}</div>
       </main>
       ${resetDialog()}`;
     el.querySelector(".up-map").style.setProperty("--up-map-background", `url("${BACKGROUND_URL}")`);
     drawLinks(el.querySelector(".up-links"));
-    bindCamera(el);
     const page = el.querySelector(".up-tree-page");
     bindHelp(page);
     el.querySelector(".up-back").addEventListener("click", () => DWR.showScreen("location"));
@@ -599,12 +684,13 @@ DWR.Upgrade = (function () {
       confirmReset.close();
       selectedId = null;
       pinned = false;
-      camera.overview = true;
+      world = null;
       redraw();
       el.querySelector(".up-reset").focus({ preventScroll: true });
     });
     const details = el.querySelector(".up-details");
     const mapWorld = el.querySelector(".up-world");
+    const centerSkill = bindCamera(el, !previous, showNode);
     function showNode(socket, pin = false) {
       if (!socket || (selectedId === socket.dataset.node && pinned === pin)) return;
       const previous = mapWorld.querySelector('[aria-current="true"]');
@@ -616,7 +702,8 @@ DWR.Upgrade = (function () {
       socket.setAttribute("aria-pressed", pin);
       details.innerHTML = renderDetails();
     }
-    mapWorld.addEventListener("pointerover", event => {
+    mapWorld.addEventListener("pointermove", event => {
+      if (!event.movementX && !event.movementY) return;
       if (!pinned && event.pointerType !== "touch" && event.buttons === 0) showNode(event.target.closest("[data-node]"));
     });
     mapWorld.addEventListener("focusin", event => {
@@ -629,23 +716,42 @@ DWR.Upgrade = (function () {
       if (event.detail === 0) details.querySelector(".up-buy:not(:disabled)")?.focus({ preventScroll: true });
     });
     function unpinNode(event) {
-      if (!pinned) return;
+      if (!selectedId) return;
       event.preventDefault();
-      const restoreFocus = details.contains(document.activeElement);
-      const socket = event.target.closest("[data-node]") ?? mapWorld.querySelector('[aria-pressed="true"]');
-      showNode(socket);
-      if (restoreFocus) socket.focus({ preventScroll: true });
+      const socket = mapWorld.querySelector('[aria-current="true"]');
+      socket?.setAttribute("aria-current", "false");
+      socket?.setAttribute("aria-pressed", "false");
+      selectedId = null;
+      pinned = false;
+      details.innerHTML = renderDetails();
+      (details.querySelector(".up-suggestion") || page.querySelector(".up-map")).focus({ preventScroll: true });
     }
     page.addEventListener("contextmenu", unpinNode);
     page.addEventListener("keydown", event => {
-      if (event.key === "Escape") unpinNode(event);
+      if (event.key === "Escape" && !event.defaultPrevented && !confirmReset.open) unpinNode(event);
     });
     details.addEventListener("click", event => {
+      if (event.target.closest(".up-dismiss")) return unpinNode(event);
+      const suggestion = event.target.closest("[data-suggestion]");
+      if (suggestion) {
+        const id = suggestion.dataset.suggestion;
+        const socket = mapWorld.querySelector(`[data-node="${id}"]`);
+        showNode(socket, true);
+        centerSkill(world.skills.get(id));
+        const focus = event.detail === 0 ? details.querySelector(".up-buy:not(:disabled)") : socket;
+        (focus || socket).focus({ preventScroll: true });
+        return;
+      }
       if (!pinned || !event.target.closest(".up-buy") || !S.buyNode(selectedId)) return;
       redraw();
       (el.querySelector(".up-buy:not(:disabled)") || el.querySelector('[data-node][aria-current="true"]')).focus({ preventScroll: true });
     });
   }
 
-  return { redraw, preloadBackground };
+  function openTree() {
+    selectedId = null;
+    pinned = false;
+    redraw();
+  }
+  return { redraw: openTree, preloadBackground };
 })();

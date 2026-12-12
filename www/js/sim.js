@@ -19,15 +19,19 @@ DWR.Sim = (function () {
   const controlled = unit => stunned(unit) || unit.effects.has("frozen") || unit.effects.has("riftImpaled");
   const arrowShots = new Set(["arrow", "enemyArrow", "multi", "precise"]);
   const bossSpecialAttacks = new Set(["smash", "stunStrike", "dragonPaw", "dragonBreath", "swampMark", "swampVolley",
-    "silverSentinelBeam", "silverSentinelDischarge"]);
+    "silverSentinelBeam", "silverSentinelDischarge", "iceVortex", "iceBreath", "lifeDrain"]);
   const areaAttacks = new Set(["smash", "claw", "clawWave", "riftFireball", "dragonBreath", "swampVolley", "swampSmash",
     "dryadSpore", "dryadVines", "sentinelDischarge", "sentinelBreath", "sealDeathBurst",
-    "silverSentinelBeam", "silverSentinelDischarge"]);
+    "silverSentinelBeam", "silverSentinelDischarge", "yetiSlam", "iceVortex", "iceBreath", "plagueAura", "plagueBurst"]);
   const attackSkills = { fire: "fireball", slash: "powerStrike", multi: "multishot", precise: "preciseShot" };
   const targetedRiftMoves = new Set(["melee", "boulder", "fireball", "spike"]);
   const canRaise = kind => kind === "skeletonW" || kind === "skeletonA";
   const isSummonedWhelp = enemy => enemy.kind === "black-whelp" && enemy.summonedBy !== undefined;
+  const iceFrenzy = enemy => enemy.iceElemental?.phase === "frenzy" ? enemy.def.iceElemental.frenzy : null;
+  const enemySpeed = enemy => (enemy.def.speed ?? 170) * (iceFrenzy(enemy)?.speedMul ?? 1);
   const acceptsFire = enemy => enemy.def.fireDamageMultiplier !== 0;
+  const acceptsBasicAttack = enemy => !enemy.def.autoAttackImmune;
+  const amuletSkills = new Set(["fireball", "preciseShot", "multishot", "fireTornado", "bomb"]);
   const reflectsDamage = enemy => enemy?.effects.has("swampReflect");
   const bombChargeKey = id => id === "noiseBomb" ? "noiseBombsLeft" : "bombsLeft";
   const soundCue = (run, cue, x) => run.fx.push({ type: "sound", cue, x });
@@ -35,13 +39,14 @@ DWR.Sim = (function () {
   // --- Создание забега: герои с статами из купленных узлов; ресурсы с нуля ---
   function createRun() {
     const st = DWR.State.stats();
+    const hpUpgrades = { warrior: st.wHp, priest: st.pHp, ranger: st.rHp };
     const cfg = C();
     const equipped = new Set(DWR.State.data.panel.filter(id => id && DWR.State.hasSkill(id)));
     const autoSkills = new Set([...equipped].filter(DWR.State.autoEnabled));
     const heroes = {};
     for (const id of cfg.heroOrder) {
       const h = cfg.heroes[id];
-      const maxHp = h.hp + ({ warrior: st.wHp, priest: st.pHp, ranger: st.rHp }[id] || 0);
+      const maxHp = h.hp + (hpUpgrades[id] || 0);
       const manaMax = id === "priest" ? cfg.resources.mana.max + st.manaPool : 0;
       heroes[id] = {
         id, kind: id, x: h.x * cfg.canvas.w, facing: 1, h: HERO_H,
@@ -60,7 +65,7 @@ DWR.Sim = (function () {
     return {
       heroes, heroOrder: cfg.heroOrder.slice(),
       enemies: [], fx: [], events: [], attacks: [], groundWaves: [], tornadoes: [], bombThrows: [],
-      combatReports: [], combatRoom: null, fusion: null, sealHealT: 0,
+      combatReports: [], combatRoom: null, fusion: null, sealHealT: 0, coldDps: 0, coldT: 0,
       equipped, autoSkills, skillCooldowns: new Map(), over: null,
       potionsLeft: DWR.State.data.panel.includes("potion") ? st.potionStock : 0,
       bombsLeft: equipped.has("bomb") ? DWR.State.bombStock(st) : 0,
@@ -70,9 +75,9 @@ DWR.Sim = (function () {
   }
 
   function inBattle(run) { return Boolean(run.fusion) || run.enemies.some(e => e.alive || e.deathBurst); }
-  const targetable = enemy => enemy?.alive && !enemy.rift?.hidden &&
+  const targetable = enemy => enemy?.alive && !enemy.rift?.hidden && !enemy.attack?.hidden &&
     (enemy.arrivalX === undefined || (enemy.x >= 0 && enemy.x <= C().canvas.w));
-  const vulnerable = enemy => targetable(enemy) && !enemy.effects.has("riftStone");
+  const vulnerable = enemy => targetable(enemy) && !enemy.amuletWindow && !enemy.effects.has("riftStone");
   function rollCritical(unit) {
     return Math.random() < unit.critChance;
   }
@@ -113,7 +118,10 @@ DWR.Sim = (function () {
       let target = null;
       for (const id of run.heroOrder) {
         const hero = run.heroes[id];
-        if (hero.alive && hero.hp < hero.maxHp && (!target || hero.hp < target.hp)) target = hero;
+        // Мелкие тики стужи не должны забирать лечение у раненого воина.
+        if (!hero.alive || hero.hp >= hero.maxHp) continue;
+        if (hero.hp > hero.maxHp * 0.65 && hero.maxHp - hero.hp < priest.heal * 0.6) continue;
+        if (!target || hero.hp / hero.maxHp < target.hp / target.maxHp) target = hero;
       }
       if (target && useHeal(run, target.id)) return;
     }
@@ -169,23 +177,26 @@ DWR.Sim = (function () {
     return supportBetween(run, run.heroes.warrior.x, enemy.x).length > 0;
   }
 
-  const warriorTarget = (run, warrior) =>
-    activeShield(run, warrior.x, 1) ??
-    nearestEnemy(run, warrior.x, enemy => enemy.x >= warrior.x && vulnerable(enemy)) ??
-    nearestEnemy(run, warrior.x, enemy => enemy.x >= warrior.x) ??
-    activeShield(run, warrior.x, -1) ??
-    nearestEnemy(run, warrior.x, enemy => vulnerable(enemy) && !warriorObstructed(run, enemy)) ??
-    nearestEnemy(run, warrior.x);
+  function warriorTarget(run, warrior) {
+    const nearest = include => nearestEnemy(run, warrior.x, enemy => acceptsBasicAttack(enemy) && include(enemy));
+    return activeShield(run, warrior.x, 1) ??
+      nearest(enemy => enemy.x >= warrior.x && vulnerable(enemy)) ??
+      nearest(enemy => enemy.x >= warrior.x) ??
+      activeShield(run, warrior.x, -1) ??
+      nearest(enemy => vulnerable(enemy) && !warriorObstructed(run, enemy)) ??
+      nearest(() => true) ??
+      nearestEnemy(run, warrior.x, enemy => enemy.kind !== "lichAmulet");
+  }
   const canWarriorTarget = (run, enemy) => {
     const x = run.heroes.warrior.x;
-    return !run.heroes.warrior.bypass && !enemy.bypass && !warriorObstructed(run, enemy) &&
+    return enemy.kind !== "lichAmulet" && !run.heroes.warrior.bypass && !enemy.bypass && !warriorObstructed(run, enemy) &&
       (enemy.x >= x || !run.enemies.some(unit => targetable(unit) && unit.x >= x));
   };
   function warriorAttackTarget(run, warrior) {
     const target = warriorTarget(run, warrior);
     if (!reflectsDamage(target)) return target;
     // Автоудар можно перенаправить только в пределах досягаемости и текущего строя.
-    return nearestEnemy(run, warrior.x, enemy => !reflectsDamage(enemy) && vulnerable(enemy) &&
+    return nearestEnemy(run, warrior.x, enemy => acceptsBasicAttack(enemy) && !reflectsDamage(enemy) && vulnerable(enemy) &&
       withinSwordRange(run, enemy) && canWarriorTarget(run, enemy)) ?? target;
   }
   function rangedTarget(run, x, include = () => true) {
@@ -213,7 +224,7 @@ DWR.Sim = (function () {
     return tankBlocks ? warrior : rear;
   }
 
-  const canTaunt = enemy => enemy.alive && !enemy.escape && !enemy.silverSentinel;
+  const canTaunt = enemy => enemy.alive && !enemy.taunted && !enemy.def.stationary && !enemy.escape && !enemy.silverSentinel;
 
   function tauntTarget(run, enemy) {
     const warrior = run.heroes.warrior;
@@ -230,6 +241,8 @@ DWR.Sim = (function () {
     run.combatRoom = { roomIndex, heroes };
     run.combatReports.push(run.combatRoom);
     run.sealHealT = 0;
+    run.coldDps = room.coldDps ?? 0;
+    run.coldT = 0;
     for (const id of run.heroOrder) {
       const hero = run.heroes[id];
       if (hero.alive) {
@@ -247,7 +260,7 @@ DWR.Sim = (function () {
     run.enemies = [];
     const list = room.enemies;
     const first = cfg.enemies[list[0]];
-    const spawnTo = first?.city ? 0.85 : first?.rift ? 0.885 : cfg.battle.enemyXTo;
+    const spawnTo = room.enemyXTo ?? (first?.city ? 0.85 : first?.rift ? 0.885 : cfg.battle.enemyXTo);
     list.forEach((kind, i) => {
       const span = spawnTo - cfg.battle.enemyXFrom;
       const frac = list.length === 1 ? 0.5 : i / (list.length - 1);
@@ -270,7 +283,7 @@ DWR.Sim = (function () {
       h: Math.round(HERO_H * def.sizeMul * goblinScale),
       hp, maxHp: hp, dmg: def.dmg * multiplier, interval: def.interval,
       armor: def.armor ?? 0, maxArmor: def.armor ?? Math.round((def.guard?.armor ?? 0) * multiplier),
-      alive: true, atkT: 1.2 + index * 0.3, walking: !def.ranged && !def.dragon && !def.silverSentinel,
+      alive: true, atkT: 1.2 + index * 0.3, walking: false,
       walkDistance: 0, attack: null,
       effects: new Map(), buffT: def.buff?.initial ?? 0,
       guardT: def.guard?.initial ?? 0, stunStrikeT: def.stunStrike?.initial ?? 0,
@@ -283,9 +296,15 @@ DWR.Sim = (function () {
     };
     if (def.swamp) Object.assign(enemy, { summonWave: 0, swampPhase: false, swampCastT: 0, swampVolleyQueued: false,
       swampMarkT: def.swamp.mark.initial, swampVolleyT: def.swamp.volley.initial });
+    if (def.finalDuel) Object.assign(enemy, { amuletWindow: 0, amuletHp: C().enemies.lichAmulet.hp,
+      drainT: def.finalDuel.drain.initial, volleyDelay: Infinity, secondPhase: false });
     const ancientSpell = def.vines ?? def.breath ?? def.support;
     if (ancientSpell) enemy.ancientT = ancientSpell.initial + (ancientSpell.stagger ?? 0) * index;
     if (def.sleep) enemy.sleepT = 0;
+    for (const move of ["bansheeTeleport", "bansheeScream"]) {
+      const spec = def[move];
+      if (spec) enemy[move + "T"] = spec.initial + (spec.stagger ?? 0) * index;
+    }
     if (def.silverSentinel) enemy.silverSentinel = {
       phase: "armored", dashT: def.silverSentinel.dash.initial, beamT: def.silverSentinel.beam.initial,
       repairDamageLeft: 0, targetIndex: -1, dashSide: 1
@@ -294,7 +313,16 @@ DWR.Sim = (function () {
       cooldowns: Object.fromEntries(def.rift.moves.map(move => [move, riftMoveTiming(enemy, move).initial])),
       motion: null, hidden: false, nextFire: false
     };
-    if (def.fusionPart) enemy.noLoot = true;
+    if (def.iceElemental) {
+      enemy.iceElemental = { phase: "armored" };
+      enemy.frostMoves = { iceBreath: def.iceElemental.breath, iceVortex: def.iceElemental.vortex };
+    } else if (def.yetiRoar) enemy.frostMoves = { yetiRoar: def.yetiRoar, yetiSlam: def.yetiSlam };
+    else if (def.packCall) enemy.frostMoves = { packCall: def.packCall };
+    if (enemy.frostMoves) {
+      enemy.frostCooldowns = Object.fromEntries(Object.entries(enemy.frostMoves).filter(([, move]) => move.cooldown)
+        .map(([id, move]) => [id, move.initial + (move.stagger ?? 0) * index]));
+    }
+    if (def.fusionPart || def.noLoot) enemy.noLoot = true;
     return enemy;
   }
 
@@ -312,7 +340,7 @@ DWR.Sim = (function () {
   function hasRoomToRaise(run, corpse) {
     if (!corpse.summonedBy) return true;
     const lord = run.enemies.find(unit => unit.uid === corpse.summonedBy && unit.alive);
-    return !lord || summonPopulation(run, lord) < lord.def.summon.maxActive;
+    return !lord?.def.summon || summonPopulation(run, lord) < lord.def.summon.maxActive;
   }
 
   function tickRitual(run, caster, dt) {
@@ -337,16 +365,18 @@ DWR.Sim = (function () {
       if (summon.unique?.some(kind => minions.includes(kind) &&
           run.enemies.some(unit => unit.alive && unit.summonedBy === caster.uid && unit.kind === kind))) return false;
       const reinforcements = Boolean(caster.summoned);
-      const spawnPoints = summon.waves && minions.map((_, i) => Math.min(C().canvas.w - 40,
-        Math.max(caster.x - (minions.length - i) * 102, frontHero(run).x + 56 + 65 * i)));
+      const spawnPoints = summon.spawnAtFront ? minions.map((_, i) =>
+        Math.max(40, caster.x - (minions.length - i) * 52)) : summon.waves && minions.map((_, i) =>
+        Math.min(C().canvas.w - 40, Math.max(caster.x - (minions.length - i) * 102, frontHero(run).x + 56 + 65 * i)));
       caster.ritual = { kind: "summon", t: 0, duration: reinforcements ? summon.repeatSeconds : summon.seconds,
         hit: false, reinforcements, minions, spawnPoints };
       caster.summonT = caster.swampPhase ? summon.phaseCooldown : summon.cooldown;
       return true;
     }
-    if (!raise || caster.hasRaised) return false;
-    const corpse = run.enemies.find(unit => !unit.alive && canRaise(unit.kind) &&
-      !unit.raised && !unit.reanimated && !unit.raiseBy && hasRoomToRaise(run, unit));
+    if (!raise || (caster.raiseCount ?? 0) >= (raise.maxCasts ?? 1)) return false;
+    const corpse = run.enemies.find(unit => !unit.alive && !unit.deathBurst &&
+      (raise.targets ? raise.targets.includes(unit.kind) : canRaise(unit.kind)) &&
+      !unit.raised && (raise.maxCasts !== undefined || !unit.reanimated) && !unit.raiseBy && hasRoomToRaise(run, unit));
     if (!corpse) return false;
     corpse.raiseBy = caster;
     caster.facing = Math.sign(corpse.x - caster.x) || caster.facing;
@@ -362,7 +392,7 @@ DWR.Sim = (function () {
   function finishRaise(run, caster, corpse) {
     corpse.raised = true;
     corpse.raiseBy = null;
-    caster.hasRaised = true;
+    caster.raiseCount = (caster.raiseCount ?? 0) + 1;
     const unit = createEnemy(corpse.kind, corpse.x, corpse.multiplier, 0);
     unit.reanimated = unit.noLoot = true;
     unit.summonedBy = corpse.summonedBy;
@@ -378,9 +408,11 @@ DWR.Sim = (function () {
     const { reinforcements, spawnPoints } = ritual;
     const rearX = Math.min(...Object.values(run.heroes).filter(hero => hero.alive).map(hero => hero.x));
     const minions = ritual.minions.map((kind, i, types) => {
-      const flanking = !spawnPoints && reinforcements && canRaise(kind);
+      const flankFromRear = !spawnPoints && reinforcements && canRaise(kind);
       const x = spawnPoints ? spawnPoints[i]
-        : flanking ? Math.max(48 + 65 * i, rearX - 132 + 65 * i) : lord.x - (types.length - i) * 102;
+        : flankFromRear ? Math.max(48 + 65 * i, rearX - 132 + 65 * i) : lord.x - (types.length - i) * 102;
+      const warrior = run.heroes.warrior;
+      const flanking = flankFromRear || Boolean(lord.def.summon.spawnAtFront && warrior.alive && x < warrior.x);
       const unit = createEnemy(kind, x, lord.def.summon.multiplier ?? 1, i);
       unit.flanking = flanking;
       unit.summonedBy = lord.uid;
@@ -393,6 +425,7 @@ DWR.Sim = (function () {
       lord.summonWave = (lord.summonWave + 1) % lord.def.summon.waves.length;
       lord.swampVolleyT = Math.max(lord.swampVolleyT, lord.def.swamp.volley.afterSummon);
     }
+    if (lord.secondPhase && lord.def.finalDuel) lord.volleyDelay = lord.def.finalDuel.volley.afterSummon;
     lord.summoned = true;
     run.enemies.push(...minions);
     run.fx.push({ type: "summon", minions, caster: lord });
@@ -456,10 +489,12 @@ DWR.Sim = (function () {
     return dealt;
   }
   function hitEnemy(run, e, dmg, critical, caster, skill, melee = false) {
-    if (!vulnerable(e)) return false;
+    if (run.over || !vulnerable(e)) return false;
+    if (e.kind === "lichAmulet" && !amuletSkills.has(skill)) return false;
+    if ((skill === "sword" || skill === "arrow") && !acceptsBasicAttack(e)) return false;
     if (skill === "fireball" || skill === "fireTornado") {
       if (!acceptsFire(e)) return false;
-      dmg *= e.def.fireDamageMultiplier ?? 1;
+      dmg *= iceFrenzy(e)?.fireDamageMultiplier ?? e.def.fireDamageMultiplier ?? 1;
     }
     if (critical) dmg *= C().critical.multiplier;
     dmg = effectMultiplier(e, "damageTakenMultiplier", dmg);
@@ -477,6 +512,13 @@ DWR.Sim = (function () {
     if (sentinel && !armored) {
       if (sentinel.phase !== "repair" || sentinel.repairDamageLeft <= 1e-9) return false;
       dmg = Math.min(dmg, sentinel.repairDamageLeft);
+    }
+    // Удар, пересекающий сценарный порог, наносит урон ровно до него, включая критические удары.
+    if (e.def.finalDuel) {
+      // Проклятие ужаса: const fear = run.lichFinal?.planSeen && run.lichFinal.route === "fear";
+      // const floor = e.maxHp * (fear ? e.def.finalDuel.secondPhase : e.def.finalDuel.exposeAt);
+      const floor = e.maxHp * e.def.finalDuel.exposeAt;
+      dmg = Math.min(dmg, Math.max(0, e.hp - floor));
     }
     const dealt = Math.min(dmg, armored ? e.armor : e.hp);
     if (run.combatRoom && dealt > 0) {
@@ -501,7 +543,8 @@ DWR.Sim = (function () {
           e.attack = null;
           run.fx.push({ type: "shieldBroken", unit: e });
         } else if (e.kind === "krag") grantStatus(run, e, "kragRage");
-        if (sentinel) startSilverSentinelDischarge(run, e);
+        if (e.iceElemental) enterIceFrenzy(run, e);
+        else if (sentinel) startSilverSentinelDischarge(run, e);
         else if (e.def.discharge && !e.discharged) startSentinelDischarge(run, e);
       }
       return false;
@@ -509,6 +552,16 @@ DWR.Sim = (function () {
     if (sentinel) sentinel.repairDamageLeft -= dealt;
     e.hp -= sentinel ? dealt : dmg;
     run.fx.push({ type: "hurt", unit: e, amount: Math.round(sentinel ? dealt : dmg), critical });
+    if (e.def.finalDuel) handleLichThreshold(run, e);
+    if (e.kind === "lichAmulet" && e.hp <= 0) {
+      e.alive = false;
+      e.despawned = true;
+      e.hp = 0;
+      const boss = run.enemies.find(unit => unit.amulet === e);
+      // Новый Лич: finishLichFight(run, boss, run.lichFinal.route === "priestess" ? "priestess" : "victory");
+      finishLichFight(run, boss, "victory");
+      return true;
+    }
     if (dmg > 0 && melee && caster.alive && e.effects.has("riftCloak")) stackRiftCloak(run, caster, e);
     if (e.hp <= (sentinel ? 1e-9 : 0)) {
       e.hp = 0; e.alive = false;
@@ -521,7 +574,7 @@ DWR.Sim = (function () {
         soundCue(run, "teleport", e.x);
       } else {
         if (e.rift) { e.attack = null; e.rift.motion = null; }
-        if (e.def.dragon || sentinel) e.attack = null;
+        if (e.def.dragon || sentinel || e.iceElemental || e.attack?.frostMove || e.attack?.castleMove) e.attack = null;
         if (e.def.deathBurst) {
           e.attack = null;
           e.walking = false;
@@ -529,13 +582,25 @@ DWR.Sim = (function () {
           soundCue(run, "castLight", e.x);
         }
         run.events.push({ type: "kill", unit: e, boss: e.boss && !e.def.fusionPart });
-        grantDefeatResources(run);
+        if (!e.def.noLoot) grantDefeatResources(run);
+        // Если дальнобойные герои пали, оставшийся в живых воин всё ещё может
+        // разрушить обелиск, уничтожая его стражу. Обычные удары по камню не работают.
+        if (e.summonedBy) {
+          const obelisk = run.enemies.find(unit => unit.uid === e.summonedBy && unit.alive && unit.def.guardLoss);
+          if (obelisk) {
+            const loss = obelisk.def.guardLoss;
+            obelisk.guardsLost = (obelisk.guardsLost ?? 0) + 1;
+            if (obelisk.guardsLost > loss.reserve)
+              hitEnemy(run, obelisk, obelisk.maxHp * loss.fraction, false, caster, "guardLoss");
+          }
+        }
       }
       return true;
     }
     const regen = e.def.regen;
-    if (regen && e.hp <= e.maxHp * regen.threshold && !e.effects.has(regen.status)) {
-      applyStatus(e, regen.status, Infinity);
+    if (regen && !e.regenUsed && e.hp <= e.maxHp * regen.threshold) {
+      e.regenUsed = true;
+      applyStatus(e, regen.status, regen.duration);
       e.regenT = regen.interval;
       run.fx.push({ type: "status", unit: e, id: regen.status });
     }
@@ -591,8 +656,113 @@ DWR.Sim = (function () {
     for (const hero of Object.values(run.heroes)) {
       if (hero.effects.get("frozen")?.source === enemy.kind) thawHero(run, hero);
     }
-    grantDefeatResources(run);
-    run.events.push({ type: "bossEscaped", unit: enemy });
+    if (enemy.def.finalDuel) finishLichFight(run, enemy, "unknown");
+    else {
+      grantDefeatResources(run);
+      run.events.push({ type: "bossEscaped", unit: enemy });
+    }
+  }
+
+  function finishLichFight(run, boss, outcome) {
+    if (run.over) return;
+    run.over = "lichFinale";
+    run.lichEscaping = null;
+    boss.amuletWindow = 0;
+    boss.amulet = null;
+    boss.attack = null;
+    cancelRitual(boss);
+    stopSwampFight(run, boss);
+    // if (outcome === "fear") boss.fearCast = true;
+    if (outcome === "victory" /* || outcome === "priestess" */) {
+      boss.alive = false;
+      boss.hp = 0;
+      boss.reducedToAsh = true;
+    }
+    run.events.push({ type: "lichFinale", unit: boss, outcome });
+  }
+
+  function handleLichThreshold(run, boss) {
+    const duel = boss.def.finalDuel;
+    if (!boss.secondPhase && boss.hp <= boss.maxHp * duel.secondPhase) {
+      // if (run.lichFinal?.planSeen && run.lichFinal.route === "fear") {
+      //   finishLichFight(run, boss, "fear");
+      //   return;
+      // }
+      boss.secondPhase = true;
+    }
+    if (boss.hp > boss.maxHp * duel.exposeAt) return;
+    cancelRitual(boss);
+    boss.attack = null;
+    boss.volleyDelay = Infinity;
+    boss.swampVolleyQueued = false;
+    if (!run.lichFinal?.planSeen) {
+      boss.alive = false;
+      boss.escape = { elapsed: 0 };
+      run.lichEscaping = boss;
+      stopSwampFight(run, boss);
+      soundCue(run, "teleport", boss.x);
+      return;
+    }
+    boss.amuletWindow = duel.window;
+    // У каждого открытия свой объект цели: запоздалый снаряд из прошлого окна не может попасть.
+    const mount = DWR.LichCastle.amuletMount(boss);
+    const amulet = createEnemy("lichAmulet", mount.x, 1, 0);
+    amulet.liftOffset = torsoY(amulet) - mount.y;
+    amulet.hp = boss.amuletHp;
+    boss.amulet = amulet;
+    run.enemies.push(amulet);
+    soundCue(run, "castLight", amulet.x);
+  }
+
+  function tickAmuletWindow(run, boss, dt) {
+    boss.amuletWindow = Math.max(0, boss.amuletWindow - dt);
+    if (boss.amuletWindow > 1e-9) return;
+    boss.amuletWindow = 0;
+    const amulet = boss.amulet;
+    boss.amuletHp = amulet.hp;
+    boss.amulet = null;
+    amulet.alive = false;
+    amulet.despawned = true;
+    run.enemies = run.enemies.filter(unit => unit !== amulet);
+    restoreHealth(run, boss, boss.maxHp * boss.def.finalDuel.recoverTo - boss.hp);
+    boss.atkT = boss.interval;
+  }
+
+  function tickLichCast(run, boss, target, dt) {
+    const { drain } = boss.def.finalDuel;
+    boss.drainT -= dt;
+    boss.volleyDelay -= dt;
+    if (boss.volleyDelay <= 0) {
+      boss.swampVolleyQueued = true;
+      boss.volleyDelay = Infinity;
+    }
+    if (boss.attack?.swampMove || !boss.attack && boss.swampVolleyQueued) {
+      return tickSwampCast(run, boss, target, dt);
+    }
+    if (!boss.attack && boss.drainT <= 0 && !Number.isFinite(boss.volleyDelay)) {
+      boss.attack = { lichMove: "lifeDrain", beam: true, lockedTarget: target, windup: drain.windup,
+        recovery: (drain.pulses - 1) * drain.interval, targetX: target.x, targetY: torsoY(target),
+        t: 0, pulses: 0, hit: false };
+      boss.drainT = drain.cooldown;
+      soundCue(run, "castLight", boss.x);
+    }
+    const attack = boss.attack;
+    if (!attack?.lichMove) return false;
+    const victim = attack.lockedTarget;
+    attack.t += dt;
+    while (victim.alive && attack.pulses < drain.pulses &&
+        attack.t + 1e-9 >= drain.windup + attack.pulses * drain.interval) {
+      attack.pulses++;
+      attack.hit = true;
+      const dealt = hitHero(run, victim, attackDamage(boss, drain.damage), boss, "lifeDrain");
+      if (dealt > 0) restoreHealth(run, boss, dealt);
+      run.fx.push({ type: "necroticBeam", caster: boss, x: victim.x, y: torsoY(victim) });
+    }
+    if (!victim.alive || attack.pulses === drain.pulses) {
+      boss.attack = null;
+      boss.atkT = boss.interval;
+    }
+    return true;
   }
 
   const grounded = { lift: 0, height: 0 };
@@ -608,6 +778,7 @@ DWR.Sim = (function () {
   const bypassFloorOffset = unit => unit.bypass ? -unit.bypass.depth : 0;
   const airLift = unit => (unit.def?.city?.lift ?? unit.def?.lift ?? 0) + (unit.liftOffset ?? 0);
   const torsoY = unit => bypassFloorOffset(unit) - airLift(unit) - unit.h * 0.55 - spikeElevation(unit).lift;
+  const amuletCenter = unit => ({ x: unit.x, y: torsoY(unit) });
 
   function cityReleasePoint(enemy, x = enemy.x, facing = enemy.facing) {
     const { anchor, artHeight, release } = enemy.def.city;
@@ -689,6 +860,18 @@ DWR.Sim = (function () {
     }
   }
 
+  function tickFrostPassCold(run, dt) {
+    if (!run.coldDps || !run.enemies.some(enemy => enemy.alive)) return;
+    run.coldT += dt;
+    while (!run.over && run.coldT + 1e-9 >= 1) {
+      run.coldT = Math.max(0, run.coldT - 1);
+      for (const id of run.heroOrder) {
+        const hero = run.heroes[id];
+        if (hero.alive) damageHero(run, hero, run.coldDps, "frostPassCold", "frostPassCold", hero, "frostPassCold");
+      }
+    }
+  }
+
   function interruptHero(run, hero, id, duration, source) {
     applyStatus(hero, id, duration, source);
     hero.attackPose = null;
@@ -699,14 +882,26 @@ DWR.Sim = (function () {
     }
   }
 
-  function swampHit(run, enemy, hero, damage) {
+  function applyFrostEffects(run, hero, caster, { frostbiteChance, freezeChance, freezeDuration }) {
+    if (!hero.alive) return;
+    if (frostbiteChance && (frostbiteChance >= 1 || Math.random() < frostbiteChance)) {
+      grantStatus(run, hero, "frostbite", caster.kind);
+    }
+    if (freezeChance && (freezeChance >= 1 || Math.random() < freezeChance)) {
+      interruptHero(run, hero, "frozen", freezeDuration, caster.kind);
+      run.fx.push({ type: "freeze", unit: hero });
+    }
+  }
+
+  function applyEnemyMeleeEffects(run, enemy, hero, damage) {
     const { drain, lifeSteal, sleep } = enemy.def;
     if (drain && hero.alive) {
       const resource = { warrior: "rage", ranger: "focus", priest: "mana" }[hero.id];
       const amount = Math.min(hero[resource], drain[resource]);
       if (amount > 0) {
         hero[resource] -= amount;
-        run.fx.push({ type: "swampDrain", caster: enemy, unit: hero, resource, amount });
+        const type = enemy.kind === "castleBanshee" ? "bansheeDrain" : "swampDrain";
+        run.fx.push({ type, caster: enemy, unit: hero, resource, amount });
       }
     }
     if (lifeSteal && enemy.hp < enemy.maxHp && Math.random() < lifeSteal.chance) {
@@ -765,7 +960,10 @@ DWR.Sim = (function () {
   function queueAttack(run, caster, target, kind, damage,
     { windup = 0, flight = 0, arc = 0, offsetX = 0, offsetY = 0, skillId, burnChance = 0 } = {}) {
     const direction = Math.sign(target.x - caster.x) || caster.facing;
-    offsetX *= caster.id ? direction : -direction;
+    if (target.kind === "lichAmulet") {
+      offsetX = 0;
+      offsetY = 0;
+    } else offsetX *= caster.id ? direction : -direction;
     const attack = { caster, target, kind, facing: caster.facing, damage: attackDamage(caster, damage), windup, flight, arc, offsetX, offsetY,
       skillId, burnChance, t: 0, startX: null, x: target.x + offsetX, y: torsoY(target) + offsetY };
     if (kind === "sword" || kind === "powerStrike" || kind === "slash") soundCue(run, "swing", caster.x);
@@ -789,7 +987,8 @@ DWR.Sim = (function () {
       attack.y = 0;
     }
     if (attack.skillId) startSkillCooldown(run, attack.skillId);
-    const cue = attack.kind === "riftFireball" || attack.kind === "cityFireball" ? "firebolt"
+    const cue = attack.kind === "frostBolt" ? "frost"
+      : attack.kind === "riftFireball" || attack.kind === "cityFireball" ? "firebolt"
       : attack.kind === "riftBoulder" ? "swing"
       : attack.kind === "swampMark" || attack.kind === "swampVolley" || attack.kind === "sealBeam" ? "necroticOrb"
       : attack.kind === "dryadSpore" ? "swing" : attack.kind;
@@ -799,7 +998,7 @@ DWR.Sim = (function () {
   function resolveAttacks(run, dt) {
     if (!run.attacks.length) return;
     run.attacks = run.attacks.filter(attack => {
-      if (attack.resolved || attack.cancelled) return false;
+      if (run.over || run.lichEscaping || attack.resolved || attack.cancelled) return false;
       if (attack.startX === null && !attack.caster.alive) return false;
       attack.t += dt;
       if (attack.t < attack.windup) return true;
@@ -821,6 +1020,15 @@ DWR.Sim = (function () {
         if (hero.alive) {
           interruptHero(run, hero, "frozen", undefined, attack.caster.kind);
           run.fx.push({ type: "freeze", unit: hero });
+        }
+        return false;
+      }
+      if (attack.kind === "frostBolt") {
+        const hero = attack.target;
+        if (hero.alive) {
+          run.fx.push({ type: "frostBoltImpact", unit: hero, x: attack.x, y: attack.y });
+          hitHero(run, hero, attack.damage, attack.caster, attack.kind);
+          applyFrostEffects(run, hero, attack.caster, attack.caster.def.attack);
         }
         return false;
       }
@@ -969,12 +1177,15 @@ DWR.Sim = (function () {
       const spacing = enemy.def.ranged ? 0.75 : 0.5;
       beginBypass(enemy, bypassDestination(blockers.at(-1), target, range, spacing));
     }
-    advanceBypass(enemy, enemy.def.speed ?? 170, dt);
+    advanceBypass(enemy, enemySpeed(enemy), dt);
     return true;
   }
 
   function specialAttackKey(unit) {
     const attack = unit.attack;
+    if (attack?.lichMove) return attack.lichMove;
+    if (attack?.castleMove) return attack.castleMove;
+    if (attack?.frostMove) return attack.frostMove;
     if (attack?.ancientMove) return attack.ancientMove;
     if (attack?.swampMove) return attack.swampMove;
     if (attack?.riftMove) return C().riftMoves[attack.riftMove]?.cast ?? null;
@@ -1008,7 +1219,8 @@ DWR.Sim = (function () {
       } else if (timer) {
         enemy[timer + "T"] = enemy.def[timer].cooldown ?? enemy.def[timer].everySec;
         interrupted = true;
-      } else if (special === "dragonBreath" || special === "dragonSummon" || enemy.attack.swampMove || enemy.attack.ancientMove) {
+      } else if (special === "dragonBreath" || special === "dragonSummon" || enemy.attack.swampMove ||
+          enemy.attack.ancientMove || enemy.attack.frostMove || enemy.attack.castleMove || enemy.attack.lichMove) {
         interrupted = true;
       }
       if (special || !enemy.boss) {
@@ -1025,9 +1237,12 @@ DWR.Sim = (function () {
 
   function advanceSpellProjectiles(run, dt) {
     run.tornadoes = run.tornadoes.filter(tornado => {
-      const { direction, caster, launch } = tornado;
+      const { direction, caster, launch, radius = 0, seconds = Infinity } = tornado;
       const edge = direction < 0 ? 0 : C().canvas.w;
-      const distance = Math.min(Math.abs(edge - tornado.x), tornado.speed * dt);
+      const elapsed = tornado.elapsed ?? 0;
+      const step = Math.min(dt, seconds - elapsed);
+      if (step <= 0) return false;
+      const distance = Math.min(Math.abs(edge - tornado.x), tornado.speed * step);
       let next = tornado.x + direction * distance;
       if (launch && launch.elapsed < launch.duration) {
         launch.elapsed += dt;
@@ -1035,26 +1250,27 @@ DWR.Sim = (function () {
         next = launch.landingX;
       }
       const shield = caster.id && activeShield(run, tornado.origin, direction);
-      const units = caster.id ? (shield ? [shield] : run.enemies) : Object.values(run.heroes);
+      const units = caster.id ? (shield ? [shield] : run.enemies.slice()) : Object.values(run.heroes);
       for (const unit of units) {
         if (!(caster.id ? vulnerable(unit) : unit.alive) || tornado.hit.has(unit) ||
             (unit.x - tornado.origin) * direction < 0 ||
-            (unit.x - tornado.x) * direction < -28 || (unit.x - next) * direction > 0) continue;
+            (unit.x - tornado.x) * direction < -Math.max(28, radius) || (unit.x - next) * direction > radius) continue;
         tornado.hit.add(unit);
         if (caster.id) hitEnemy(run, unit, tornado.damage, rollCritical(caster), caster, "fireTornado");
-        else hitHero(run, unit, tornado.damage, caster, "cityTornado");
-        run.fx.push({ type: "tornadoHit", unit });
+        else hitHero(run, unit, tornado.damage, caster, tornado.kind ?? "cityTornado");
+        run.fx.push({ type: "tornadoHit", unit, kind: tornado.kind });
         if (unit === shield) return false;
       }
       tornado.x = next;
-      return (edge - next) * direction > 0;
+      if (tornado.kind === "iceVortex") tornado.elapsed = elapsed + step;
+      return (edge - next) * direction > 0 && elapsed + step < seconds;
     });
     run.bombThrows = run.bombThrows.filter(bomb => {
       bomb.t += dt;
       if (bomb.t + 1e-9 < bomb.flight) return true;
       const shield = bomb.id === "bomb" && activeShield(run, bomb.origin);
       if (shield) bomb.x = shield.x;
-      for (const enemy of shield ? [shield] : run.enemies) {
+      for (const enemy of shield ? [shield] : run.enemies.slice()) {
         if (targetable(enemy) && Math.abs(enemy.x - bomb.x) <= bomb.radius) {
           if (bomb.id === "noiseBomb") noiseBombHit(run, enemy, bomb.stun);
           else hitEnemy(run, enemy, bomb.damage, rollCritical(bomb.caster), bomb.caster, "bomb");
@@ -1105,7 +1321,8 @@ DWR.Sim = (function () {
           hitHero(run, hero, wave.damage, wave.caster, ability);
         }
         if (hero.alive && wave.stun) {
-          interruptHero(run, hero, "stunned", wave.stun, wave.field ? wave.caster.kind : undefined);
+          const source = wave.field || wave.kind === "yetiSlam" ? wave.caster.kind : undefined;
+          interruptHero(run, hero, "stunned", wave.stun, source);
           if (wave.field) hero.effects.get("stunned").caster = wave.caster;
         }
         if (hero.alive && wave.status) grantStatus(run, hero, wave.status, wave.caster.kind);
@@ -1319,17 +1536,84 @@ DWR.Sim = (function () {
 
   function tickDeathBurst(run, caster, dt) {
     const burst = caster.deathBurst;
-    const { windup, radius, damageMul } = caster.def.deathBurst;
+    const { id = "sealDeathBurst", windup, radius, damageMul } = caster.def.deathBurst;
     burst.elapsed += dt;
     if (burst.elapsed + 1e-9 < windup) return;
     caster.deathBurst = null;
     const { x } = burst;
     const damage = caster.dmg * damageMul;
-    run.fx.push({ type: "sealDeathBurst", caster, x, radius });
-    for (const id of run.heroOrder) {
-      const hero = run.heroes[id];
-      if (hero.alive && Math.abs(hero.x - x) <= radius) hitHero(run, hero, damage, caster, "sealDeathBurst");
+    run.fx.push({ type: id, caster, x, radius });
+    for (const heroId of run.heroOrder) {
+      const hero = run.heroes[heroId];
+      if (hero.alive && Math.abs(hero.x - x) <= radius) hitHero(run, hero, damage, caster, id);
     }
+  }
+
+  function tickPlagueAura(run, caster, dt) {
+    const { tickSec, radius, damageMul } = caster.def.plagueAura;
+    caster.plagueAuraT = (caster.plagueAuraT ?? tickSec) - dt;
+    while (!run.over && caster.plagueAuraT <= 1e-9) {
+      caster.plagueAuraT += tickSec;
+      run.fx.push({ type: "plagueAura", caster, x: caster.x, radius });
+      for (const id of run.heroOrder) {
+        const hero = run.heroes[id];
+        if (hero.alive && Math.abs(hero.x - caster.x) <= radius) {
+          hitHero(run, hero, caster.dmg * damageMul, caster, "plagueAura");
+        }
+      }
+    }
+  }
+
+  function resolveBansheeCast(run, enemy, move, spec) {
+    if (move === "bansheeScream") {
+      run.fx.push({ type: move, caster: enemy, x: enemy.x, radius: spec.radius });
+      for (const id of run.heroOrder) {
+        const hero = run.heroes[id];
+        if (hero.alive && Math.abs(hero.x - enemy.x) <= spec.radius) {
+          interruptHero(run, hero, "stunned", spec.stun, enemy.kind);
+        }
+      }
+      return;
+    }
+    const x = burrowExit(run, enemy);
+    if (!Number.isFinite(x)) return;
+    const fromX = enemy.x;
+    enemy.x = x;
+    enemy.bypass = null;
+    const { warrior } = run.heroes;
+    enemy.flanking = warrior.alive && x < warrior.x;
+    const target = tauntTarget(run, enemy) ?? enemyTarget(run, enemy);
+    enemy.facing = Math.sign(target.x - x) || enemy.facing;
+    run.fx.push({ type: move, unit: enemy, fromX, x });
+    soundCue(run, "teleport", x);
+  }
+
+  function tickBansheeCast(run, enemy, dt) {
+    enemy.bansheeTeleportT -= dt;
+    enemy.bansheeScreamT -= dt;
+    const attack = enemy.attack;
+    if (!attack) {
+      const move = enemy.bansheeScreamT <= 0 ? "bansheeScream" : enemy.bansheeTeleportT <= 0 ? "bansheeTeleport" : null;
+      if (!move) return false;
+      const { cooldown, windup, recovery, radius } = enemy.def[move];
+      enemy[move + "T"] = cooldown;
+      enemy.attack = { castleMove: move, windup, recovery, radius, t: 0, hit: false };
+      enemy.walking = false;
+      soundCue(run, "castLight", enemy.x);
+      return true;
+    }
+    const move = attack.castleMove;
+    if (!move) return false;
+    attack.t += dt;
+    if (move === "bansheeTeleport") {
+      attack.hidden = attack.t >= attack.windup * 0.8 && attack.t < attack.windup + attack.recovery * 0.5;
+    }
+    if (!attack.hit && attack.t + 1e-9 >= attack.windup) {
+      attack.hit = true;
+      resolveBansheeCast(run, enemy, move, enemy.def[move]);
+    }
+    if (attack.t + 1e-9 >= attack.windup + attack.recovery) enemy.attack = null;
+    return true;
   }
 
   function startRiftMotion(enemy, name, extras) {
@@ -1502,6 +1786,20 @@ DWR.Sim = (function () {
     return gap >= 0 && gap <= enemy.def.dragon.paw.reach;
   }
 
+  function expandingBreathReach(age, reach, expand, active = Infinity) {
+    return reach * Math.min(1, Math.max(0, Math.min(age, active)) / expand);
+  }
+
+  function* breathTargets(run, attack, originX, direction, reach) {
+    for (const id of run.heroOrder) {
+      const hero = run.heroes[id];
+      const offset = (hero.x - originX) * direction;
+      if (!hero.alive || offset < 0 || offset > reach || attack.hitHeroes.has(id)) continue;
+      attack.hitHeroes.add(id);
+      yield hero;
+    }
+  }
+
   function releaseDragonSummon(run, dragon, summon) {
     const { w } = C().canvas;
     const leftFirst = !dragon.nextSummonFromRight;
@@ -1572,13 +1870,9 @@ DWR.Sim = (function () {
 
     if (attack.dragonMove === "breath" && previousT < attack.windup + breath.active - 1e-9) {
       const age = attack.t - attack.windup;
-      const reach = breath.range * Math.min(1, age / breath.expand);
+      const reach = expandingBreathReach(age, breath.range, breath.expand);
       const mouthX = cityReleasePoint(enemy).x;
-      const leftEdge = mouthX - reach;
-      for (const id of run.heroOrder) {
-        const hero = run.heroes[id];
-        if (!hero.alive || hero.x < leftEdge || hero.x > mouthX || attack.hitHeroes.has(id)) continue;
-        attack.hitHeroes.add(id);
+      for (const hero of breathTargets(run, attack, mouthX, -1, reach)) {
         hitHero(run, hero, attackDamage(enemy, enemy.dmg * breath.damageMul), enemy, "dragonBreath");
       }
       if (age + 1e-9 >= breath.active) grantStatus(run, enemy, "dragonExposed");
@@ -1614,7 +1908,7 @@ DWR.Sim = (function () {
   }
 
   function tickSwampCast(run, enemy, target, dt) {
-    const { mark, volley, castGap } = enemy.def.swamp;
+    const { mark, volley, castGap = 0 } = enemy.def.swamp ?? enemy.def.finalDuel;
     let attack = enemy.attack;
     if (!attack) {
       if (!enemy.swampVolleyQueued && enemy.swampCastT > 0) return false;
@@ -1631,7 +1925,7 @@ DWR.Sim = (function () {
         attack.volleyAdds = swampVolleyAdds(run, enemy);
         updateSwampVolley(run, attack, volley, attack.volleyAdds);
         enemy.swampVolleyQueued = false;
-        enemy.swampVolleyT = spell.cooldown;
+        if (enemy.def.swamp) enemy.swampVolleyT = spell.cooldown;
       } else enemy.swampMarkT = spell.cooldown;
       soundCue(run, "castLight", enemy.x);
       return true;
@@ -1723,6 +2017,7 @@ DWR.Sim = (function () {
     } else {
       amount = restoreHealth(run, unit, unit.maxHp * caster.def.support.healFraction);
       if (!amount) return;
+      unit.repairs = (unit.repairs ?? 0) + 1;
     }
     run.fx.push({ type: ancientMove, caster, unit, x: unit.x, y: torsoY(unit), amount });
   }
@@ -1747,6 +2042,7 @@ DWR.Sim = (function () {
           ally.alive && ally.attack?.ancientMove === ability && !ally.attack.hit && ally.attack.lockedTarget === unit);
         move = "sealHeal";
         aimed = run.sealHealT <= 1e-9 ? nearestEnemy(run, enemy.x, unit =>
+          (unit.repairs ?? 0) < support.maxRepairs &&
           unit.hp <= unit.maxHp * support.healAt && canSupport(unit, "sealHeal")) : null;
         if (!aimed && enemy.ancientT <= 1e-9) {
           move = "sealEmpower";
@@ -1784,10 +2080,126 @@ DWR.Sim = (function () {
     return true;
   }
 
+  function enterIceFrenzy(run, enemy) {
+    enemy.iceElemental.phase = "frenzy";
+    enemy.interval = enemy.atkT = iceFrenzy(enemy).interval;
+    enemy.attack = null;
+    run.fx.push({ type: "armorShatter", unit: enemy });
+  }
+
+  function startFrostCast(run, enemy, target, id, spec) {
+    const direction = Math.sign(target.x - enemy.x) || enemy.facing;
+    const width = C().canvas.w;
+    enemy.facing = direction;
+    enemy.walking = false;
+    const attack = { frostMove: id, windup: spec.windup, recovery: spec.recovery, t: 0, hit: false,
+      direction, originX: enemy.x, targetX: target.x, targetY: torsoY(target), lockedTarget: target };
+    if (id === "packCall") {
+      enemy.packCallUsed = true;
+      const gap = 66 * (spec.minions.length - 1);
+      const min = 42 + (direction > 0 ? gap : 0);
+      const max = width - 42 - (direction < 0 ? gap : 0);
+      const first = Math.min(max, Math.max(min, enemy.x - direction * 58));
+      attack.spawnPoints = spec.minions.map((_, i) => first - direction * i * 66);
+    } else if (id === "yetiSlam") {
+      attack.originX = Math.min(width, Math.max(0, enemy.x + direction * enemy.h * 0.29));
+      attack.reach = spec.range ?? width;
+    } else if (id === "iceVortex") {
+      if (iceFrenzy(enemy)) attack.windup *= 0.5;
+      const gap = direction < 0 ? enemy.x : width - enemy.x;
+      attack.reach = Math.min(gap, spec.speed * (spec.seconds ?? Infinity));
+    } else if (id === "iceBreath") {
+      attack.originX = enemy.x + direction * enemy.h * 0.29;
+      attack.targetY = -enemy.h * 0.76;
+      attack.reach = spec.reach;
+      attack.expand = spec.expand;
+      attack.active = spec.active;
+      attack.hitHeroes = new Set();
+    }
+    if (spec.cooldown) enemy.frostCooldowns[id] = spec.cooldown;
+    enemy.attack = attack;
+    soundCue(run, id === "yetiSlam" ? "swing" : id === "packCall" || id === "yetiRoar" ? "castLight" : "frost", enemy.x);
+  }
+
+  function releaseFrostCast(run, enemy, attack, spec) {
+    const { frostMove, originX, direction } = attack;
+    if (frostMove === "packCall") {
+      const minions = spec.minions.map((kind, i) => {
+        const unit = createEnemy(kind, attack.spawnPoints[i], enemy.multiplier, i);
+        unit.facing = direction;
+        unit.flanking = direction > 0;
+        unit.summonedBy = enemy.uid;
+        unit.appearT = 0.4;
+        return unit;
+      });
+      run.enemies.push(...minions);
+      run.fx.push({ type: "summon", kind: frostMove, minions, caster: enemy });
+    } else if (frostMove === "yetiRoar") {
+      for (const id of run.heroOrder) {
+        const hero = run.heroes[id];
+        if (hero.alive) interruptHero(run, hero, "stunned", spec.stun, enemy.kind);
+      }
+      run.fx.push({ type: "yetiRoar", unit: enemy });
+    } else if (frostMove === "yetiSlam") {
+      const hit = new Set();
+      const damage = attackDamage(enemy, enemy.dmg * spec.dmgMul);
+      for (const side of [-1, 1]) {
+        const range = Math.min(attack.reach, side < 0 ? originX : C().canvas.w - originX);
+        run.groundWaves.push({ kind: frostMove, caster: enemy, damage, origin: originX, range,
+          speed: spec.speed, distance: 0, direction: side, stun: spec.stun, contactReach: spec.contactReach, hit });
+      }
+      run.fx.push({ type: "yetiSlam", unit: enemy, x: originX, y: 0 });
+    } else if (frostMove === "iceVortex") {
+      run.tornadoes.push({ kind: frostMove, caster: enemy, origin: originX, x: originX, direction,
+        speed: spec.speed, radius: spec.radius, seconds: spec.seconds, elapsed: 0,
+        damage: attackDamage(enemy, enemy.dmg * spec.dmgMul), hit: new Set() });
+      soundCue(run, "tornado", originX);
+    } else if (frostMove === "iceBreath") soundCue(run, "furnaceWave", originX);
+  }
+
+  function tickFrostCast(run, enemy, target, dt) {
+    const { frostMoves, frostCooldowns } = enemy;
+    for (const id of Object.keys(frostCooldowns)) {
+      if (id !== "iceBreath" || iceFrenzy(enemy)) frostCooldowns[id] -= dt;
+    }
+    const attack = enemy.attack;
+    if (!attack) {
+      if (enemy.bypass) return false;
+      const id = Object.keys(frostMoves).find(move => move === "packCall"
+        ? !enemy.packCallUsed && enemy.hp <= enemy.maxHp * frostMoves.packCall.at
+        : frostCooldowns[move] <= 1e-9 && (move !== "iceBreath" || iceFrenzy(enemy)));
+      if (!id) return false;
+      startFrostCast(run, enemy, target, id, frostMoves[id]);
+      return true;
+    }
+    const spec = frostMoves[attack.frostMove];
+    if (!spec) return false;
+
+    const previousT = attack.t;
+    attack.t += dt;
+    if (!attack.hit && attack.t + 1e-9 >= attack.windup) {
+      attack.hit = true;
+      enemy.atkT = enemy.interval;
+      releaseFrostCast(run, enemy, attack, spec);
+    }
+    if (attack.frostMove === "iceBreath" && attack.hit && previousT < attack.windup + attack.active - 1e-9) {
+      const damage = attackDamage(enemy, enemy.dmg * spec.damageMul);
+      const reach = expandingBreathReach(attack.t - attack.windup, attack.reach, attack.expand, attack.active);
+      for (const hero of breathTargets(run, attack, attack.originX, attack.direction, reach)) {
+        hitHero(run, hero, damage, enemy, "iceBreath");
+        applyFrostEffects(run, hero, enemy, spec);
+      }
+    }
+    if (attack.t + 1e-9 >= attack.windup + attack.recovery) enemy.attack = null;
+    return true;
+  }
+
   function enemyAttack(run, e, target, dt, justStopped) {
     const attackDt = dt * effectMultiplier(e, "attackSpeedMultiplier");
     e.atkT -= attackDt;
     const { buff, howl, smash, freeze, guard, stunStrike, bleed, tornado } = e.def;
+    const frenzy = iceFrenzy(e);
+    const basicAttack = frenzy?.attack ?? e.def.attack;
     if (buff) e.buffT -= dt;
     if (smash?.field) e.smashT -= dt;
     if (howl) e.howlT -= dt;
@@ -1806,17 +2218,17 @@ DWR.Sim = (function () {
       return;
     }
     const provoked = tauntTarget(run, e);
-    const turnsToAim = e.def.city || e.def.vines || e.def.support;
+    const turnsToAim = e.def.city || e.def.vines || e.def.support || basicAttack?.frostMove;
     if (!e.attack) {
       const heavy = !!smash && e.smashT <= (smash.field ? 0 : e.interval);
       const buffing = !!buff && e.buffT <= 0 && buffAllies(run, buff).length > 0;
       const howling = !!howl && e.howlT <= 0;
       const freezing = !!freeze && e.freezeT <= 0;
-      const guarding = !!guard && e.guardT <= 0;
+      const guarding = !!guard && e.guardT <= 0 && (e.guardsRaised ?? 0) < (guard.maxCasts ?? Infinity);
       const stunning = !!stunStrike && e.stunStrikeT <= 0 && !e.furnaceCast;
       const castingTornado = !!tornado && !buffing && e.tornadoT <= 0;
       const move = howling ? howl : freezing ? freeze : buffing ? buff : heavy ? smash
-        : guarding ? guard : stunning ? stunStrike : castingTornado ? tornado : e.def.attack;
+        : guarding ? guard : stunning ? stunStrike : castingTornado ? tornado : basicAttack;
       // Старая конфигурация из кэша может не содержать параметров анимации.
       const windup = move?.windup ?? (e.def.ranged ? 0.55 : 0.42);
       const recovery = move?.recovery ?? 0.33;
@@ -1830,13 +2242,13 @@ DWR.Sim = (function () {
       }
       if (turnsToAim) e.facing = Math.sign((lockedTarget ?? target).x - e.x) || e.facing;
       e.attack = { windup, recovery, heavy, buffing, howling, freezing, guarding, stunning, lockedTarget,
-        tornado: castingTornado,
+        tornado: castingTornado, frostMove: move?.frostMove,
         beam: !!move?.beam, projectile: move?.projectile,
         impact: move?.impact, wave: move?.wave, party: move?.party,
         groundX: heavy ? Math.min(C().canvas.w, Math.max(0,
           e.x + (smash.field ? e.facing : -1) * e.h * smash.contactOffset)) : null, hit: false, t: 0 };
       if (castingTornado || move?.projectile === "cityFireball" || buffing && buff.id === "bloodlust") soundCue(run, "castFire", e.x);
-      else if (freezing || (buffing && buff.id !== "orcWarCry")) soundCue(run, "castLight", e.x);
+      else if (freezing || move?.frostMove || (buffing && buff.id !== "orcWarCry")) soundCue(run, "castLight", e.x);
       else if (guarding && guard.armor) soundCue(run, "guard", e.x);
       else if (heavy || stunning || !e.def.ranged && !buffing && !howling && !guarding) soundCue(run, "swing", e.x);
     }
@@ -1851,6 +2263,10 @@ DWR.Sim = (function () {
     }
     attack.targetX = aimed.x;
     attack.targetY = torsoY(aimed);
+    if (attack.frostMove === "frostBolt") {
+      attack.originX = e.x;
+      attack.direction = e.facing;
+    }
     attack.t = attack.windup - Math.max(0, e.atkT);
     if (e.atkT > 0) return;
 
@@ -1880,6 +2296,7 @@ DWR.Sim = (function () {
     if (attack.guarding) {
       e.guardT = guard.cooldown;
       if (guard.armor) {
+        e.guardsRaised = (e.guardsRaised ?? 0) + 1;
         e.armor = e.maxArmor;
         e.attack = null;
       } else grantStatus(run, e, guard.status);
@@ -1909,9 +2326,12 @@ DWR.Sim = (function () {
       return;
     }
     if (smash && !smash.field) e.smashT -= e.interval;
-    const dmg = e.dmg;
+    const dmg = e.dmg * (frenzy?.damageMul ?? 1);
     if (e.def.ranged && !attack.beam) {
-      if (attack.projectile === "firebolt") {
+      if (attack.frostMove === "frostBolt") {
+        const { flight, arc } = e.def.attack;
+        if (aimed.alive) queueAttack(run, e, aimed, "frostBolt", dmg, { flight, arc });
+      } else if (attack.projectile === "firebolt") {
         if (aimed.alive) queueAttack(run, e, aimed, "firebolt", dmg, { flight: 0.42, arc: 11 });
       } else if (attack.projectile === "cityFireball") {
         const { flight, arc, burnChance } = e.def.attack;
@@ -1938,10 +2358,10 @@ DWR.Sim = (function () {
       for (const hero of targets) {
         meleeImpact(run, e, hero, attack.impact || "enemy");
         const dealt = hitHero(run, hero, damage, e, ability);
-        if (dealt > 0 && (e.def.drain || e.def.lifeSteal || e.def.sleep)) swampHit(run, e, hero, dealt);
+        if (dealt > 0 && (e.def.drain || e.def.lifeSteal || e.def.sleep)) applyEnemyMeleeEffects(run, e, hero, dealt);
         if (hero.alive && bleed && Math.random() < bleed.chance) grantStatus(run, hero, bleed.status, e.kind);
-        if (hero.alive && e.def.attack?.stunChance && Math.random() < e.def.attack.stunChance) {
-          interruptHero(run, hero, "stunned", e.def.attack.stun, e.kind);
+        if (hero.alive && basicAttack?.stunChance && Math.random() < basicAttack.stunChance) {
+          interruptHero(run, hero, "stunned", basicAttack.stun, e.kind);
         }
       }
       if (attack.wave && !run.over) {
@@ -1954,6 +2374,7 @@ DWR.Sim = (function () {
   // --- Тик ---
   function tick(run, dt) {
     if (run.over) return;
+    if (run.lichEscaping) { tickEscape(run, run.lichEscaping, dt); return; }
     const cfg = C();
     run.sealHealT = Math.max(0, run.sealHealT - dt);
     for (const [id, left] of run.skillCooldowns) {
@@ -1961,11 +2382,13 @@ DWR.Sim = (function () {
       else run.skillCooldowns.set(id, left - dt);
     }
     for (const enemy of run.enemies) {
+      if (enemy.amuletWindow > 0) tickAmuletWindow(run, enemy, dt);
       if (enemy.rift) tickRiftStone(run, enemy, dt);
-      tickStatuses(enemy, dt);
       tickRegeneration(run, enemy, dt);
+      tickStatuses(enemy, dt);
       tickEscape(run, enemy, dt);
       if (enemy.deathBurst) tickDeathBurst(run, enemy, dt);
+      if (enemy.alive && enemy.def.plagueAura && !run.over) tickPlagueAura(run, enemy, dt);
     }
     if (run.over) return;
     for (const id of run.heroOrder) {
@@ -1983,9 +2406,11 @@ DWR.Sim = (function () {
     if (run.over) return;
     for (const id of run.heroOrder) tickSwampMark(run, run.heroes[id], dt);
     resolveAttacks(run, dt);
-    if (run.over) return;
+    if (run.over || run.lichEscaping) return;
     advanceSpellProjectiles(run, dt);
     if (run.groundWaves.length) advanceGroundWaves(run, dt);
+    if (run.over) return;
+    tickFrostPassCold(run, dt);
     if (run.over) return;
     tickFusion(run, dt);
     advanceWarrior(run, dt);
@@ -2025,7 +2450,8 @@ DWR.Sim = (function () {
         if (!controlled(warrior) && !warrior.walking && !warrior.attackPose && warrior.atkT <= 0 &&
             vulnerable(tgt) && !tgt.bypass && !warriorObstructed(run, tgt) && withinSwordRange(run, tgt)) {
           warrior.atkT = warrior.interval;
-          if (!run.autoSkills.has("powerStrike") || !castTargeted(run, "powerStrike", tgt)) {
+          const power = run.autoSkills.has("powerStrike") && castTargeted(run, "powerStrike", tgt);
+          if (!power && acceptsBasicAttack(tgt)) {
             const windup = startAttackPose(warrior, Math.min(warrior.interval, AUTO_MOTION.warrior), cfg.battle.warriorContact);
             queueAttack(run, warrior, tgt, "sword", warrior.dmg, { windup });
           }
@@ -2034,10 +2460,12 @@ DWR.Sim = (function () {
       // Лучник: стрельба по ближайшему к нему
       if (ranger.alive) {
         ranger.atkT -= dt;
-        const tgt = rangedTarget(run, ranger.x);
+        const special = run.autoSkills.has("preciseShot") || run.autoSkills.has("multishot");
+        const tgt = rangedTarget(run, ranger.x, acceptsBasicAttack) ?? (special && rangedTarget(run, ranger.x));
         if (!controlled(ranger) && !ranger.attackPose && !rangerSpecialInFlight(run) && ranger.atkT <= 0 && tgt) {
           const precise = run.autoSkills.has("preciseShot") && castTargeted(run, "preciseShot", tgt);
-          if (!precise && (!run.autoSkills.has("multishot") || !useMultishot(run, tgt))) {
+          const multi = !precise && run.autoSkills.has("multishot") && useMultishot(run, tgt);
+          if (!precise && !multi && acceptsBasicAttack(tgt)) {
             ranger.facing = Math.sign(tgt.x - ranger.x) || ranger.facing;
             const windup = startAttackPose(ranger, Math.min(ranger.interval, AUTO_MOTION.ranger), C().battle.rangerRelease);
             queueAttack(run, ranger, tgt, "arrow", ranger.dmg, { windup, flight: 0.22, arc: 26, offsetX: -12 });
@@ -2051,6 +2479,7 @@ DWR.Sim = (function () {
     // Тыловые враги разворачиваются к герою, который удерживает их сторону построения.
     for (const e of run.enemies) {
       if (!e.alive) continue;
+      if (e.amuletWindow > 0) continue;
       if (e.rift) { tickRiftEnemy(run, e, dt); continue; }
       if (e.silverSentinel) { tickSilverSentinel(run, e, dt); continue; }
       if (e.shieldLowerT > 0) e.shieldLowerT = Math.max(0, e.shieldLowerT - dt);
@@ -2073,14 +2502,18 @@ DWR.Sim = (function () {
       if (e.appearT > 0) { e.appearT -= dt; continue; }
       if (e.def.swamp) tickSwampTimers(run, e, dt);
       if ((e.def.summon || e.def.raise) && tickRitual(run, e, dt)) continue;
+      if (e.def.stationary) { e.walking = false; continue; }
+      if (e.def.finalDuel && tickLichCast(run, e, target, dt)) continue;
+      if (e.def.bansheeTeleport && tickBansheeCast(run, e, dt)) continue;
       if (e.def.swamp && tickSwampCast(run, e, target, dt)) continue;
       if (e.ancientT !== undefined && tickAncientCast(run, e, target, dt)) continue;
+      if (e.frostMoves && tickFrostCast(run, e, target, dt)) continue;
       const followDuringWindup = provoked && !e.def.ranged && !e.attack?.hit && !e.attack?.howling;
       if ((!e.attack || followDuringWindup) && advanceEnemyBypass(run, e, dt)) {
         enemyAttack(run, e, target, dt, false);
         continue;
       }
-      const approachesAtRange = e.def.city || e.def.ranged && e.ancientT !== undefined;
+      const approachesAtRange = e.def.approachToCast || e.def.city || e.def.ranged && e.ancientT !== undefined;
       if (provoked || (e.flanking || e.def.raise || approachesAtRange) && (!approachesAtRange || !e.attack)) {
         e.facing = Math.sign(target.x - e.x) || e.facing;
       }
@@ -2089,7 +2522,7 @@ DWR.Sim = (function () {
       else if (!e.attack?.howling) {
         const gap = (target.x - e.x) * e.facing - (e.def.stopRange ?? 95) - e.lane;
         if (gap > 0) {
-          const step = Math.min(gap, (e.def.speed ?? 170) * dt);
+          const step = Math.min(gap, enemySpeed(e) * dt);
           e.x += e.facing * step;
           e.walkDistance += step;
           e.walking = true;
@@ -2176,6 +2609,7 @@ DWR.Sim = (function () {
 
   function castTargeted(run, skillId, e) {
     const s = C().skills[skillId];
+    if (e.kind === "lichAmulet" && !amuletSkills.has(skillId)) return false;
     const h = run.heroes[s.owner];
     if (skillId === "hunterMark") {
       if (!spendSkill(run, skillId, h, s.res)) return false;
@@ -2358,10 +2792,15 @@ DWR.Sim = (function () {
     const ranger = run.heroes.ranger;
     if (skillId === "bomb") x = activeShield(run, ranger.x)?.x ?? x;
     run[bombChargeKey(skillId)]--;
-    if (!ranger.attackPose) startAttackPose(ranger, 0.38, 0, "bomb");
+    const direction = castDirection(ranger, x);
+    // Бросок не должен разворачивать лучника посреди выстрела.
+    if (!ranger.attackPose) {
+      ranger.facing = direction;
+      startAttackPose(ranger, 0.38, 0, "bomb");
+    }
     soundCue(run, "bombThrow", ranger.x);
     const damage = spec.dmg ? attackDamage(ranger, skillAmount(run, skillId)) : 0;
-    run.bombThrows.push({ id: skillId, caster: ranger, origin: ranger.x + 30, y: torsoY(ranger), x, t: 0,
+    run.bombThrows.push({ id: skillId, caster: ranger, origin: ranger.x + direction * 30, y: torsoY(ranger), x, t: 0,
       flight: spec.flight, radius: bombRadius(run, skillId), damage, stun: (spec.stun || 0) + (run.stats.noiseBombStun || 0) });
     return true;
   }
@@ -2447,6 +2886,6 @@ DWR.Sim = (function () {
   }
 
   return { createRun, spawnRoom, tick, useTargeted, useInstant, useHeal, useDispel, useGround, canThrowBomb, bombRadius, bombCharges, setAuto,
-           specialAttackKey, targetable, canDispelEnemy, spikeElevation, bypassFloorOffset, airLift, cityReleasePoint, redirectHeroAttack,
+           specialAttackKey, targetable, canDispelEnemy, spikeElevation, bypassFloorOffset, airLift, amuletCenter, cityReleasePoint, redirectHeroAttack,
            usePotion, inBattle, frontHero, nearestEnemy, canWarriorTarget, skillStatus, skillEffect, activeStatuses, applyStatus, hasHeroDamageEffect };
 })();

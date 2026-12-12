@@ -18,6 +18,7 @@ DWR.CloudProfile = (function () {
   let profile = null;
   let busy = false;
   let status = "Гостевая игра";
+  let syncFailed = false;
   let initial;
   let inFlight;
   let timer;
@@ -57,9 +58,10 @@ DWR.CloudProfile = (function () {
     document.dispatchEvent(new CustomEvent("cloudprofilechange", { detail: { progressChanged } }));
   }
 
-  function setStatus(message) {
-    if (status === message) return;
+  function setStatus(message, failed = false) {
+    if (status === message && syncFailed === failed) return;
     status = message;
+    syncFailed = failed;
     notify();
   }
 
@@ -167,6 +169,7 @@ DWR.CloudProfile = (function () {
   function activate(remote, { cache, discard = false, guest = false, preserveActive = false } = {}) {
     if (!remote && !cache) {
       profile = null;
+      syncFailed = false;
       if (!preserveActive) write(activeKey, null);
       if (guest) State.load();
       status = "Гостевая игра";
@@ -204,6 +207,7 @@ DWR.CloudProfile = (function () {
       current.dirty = true;
     }
     profile = current;
+    syncFailed = !remote;
     write(activeKey, current.id);
     if (discard || interrupted || !local || current.revision !== local.revision ||
         current.dirty !== local.dirty) updateCache(current);
@@ -310,7 +314,7 @@ DWR.CloudProfile = (function () {
         updateCache(current);
         if (!current.conflicted) setStatus(current.onDevice
           ? "Не удалось синхронизировать. Прогресс сохранён на этом устройстве."
-          : "Не удалось сохранить прогресс. Он доступен в открытой игре.");
+          : "Не удалось сохранить прогресс. Он доступен в открытой игре.", true);
       }
       return false;
     }
@@ -351,6 +355,9 @@ DWR.CloudProfile = (function () {
     } catch (error) {
       if (error.statusCode === 401 || error.statusCode === 409) {
         if (profile) markConflict(profile);
+      } else if (error.statusCode === 0 || error.statusCode >= 500) {
+        if (!profile) available = false;
+        else if (!profile.conflicted) setStatus("Не удалось связаться с сервером профилей. Повторите попытку.", true);
       }
       throw error;
     } finally {
@@ -360,7 +367,7 @@ DWR.CloudProfile = (function () {
     }
   }
 
-  function create() {
+  function create(save = State.data) {
     return operate(async () => {
       if (profile) throw new Error("В этой игре уже открыт профиль.");
       const existing = await getSession();
@@ -369,7 +376,7 @@ DWR.CloudProfile = (function () {
         throw new Error("Профиль уже создан. Если ключ потерян, выпустите новый в меню профиля.");
       }
       try {
-        const result = await request("profiles", "POST", { save: State.data });
+        const result = await request("profiles", "POST", { save });
         if (!validProfile(result?.profile) || typeof result.key !== "string" || !result.key) {
           throw new ApiError(0, "Ответ о создании профиля не получен.");
         }
@@ -457,6 +464,21 @@ DWR.CloudProfile = (function () {
     }, false);
   }
 
+  function reconnect() {
+    return operate(async () => {
+      if (!supported) throw new Error("Сервер профилей недоступен.");
+      // Повторное подключение не даёт разрешения отбросить локальные изменения.
+      if (profile) await ensureSynced();
+      const remote = await getSession();
+      if (profile && (remote?.id !== profile.id || remote.revision !== profile.revision || !checkCache(profile))) {
+        markConflict(profile);
+        return;
+      }
+      if (profile) setStatus("Прогресс сохранён в профиле");
+      else if (remote) activate(remote);
+    }, false);
+  }
+
   function refresh() {
     return operate(async () => {
       const remote = await getSession();
@@ -492,7 +514,7 @@ DWR.CloudProfile = (function () {
         setStatus("Прогресс сохранён в профиле");
       }
     } catch (error) {
-      // При потере связи игрок продолжает с текущим сохранением.
+      if (canUpdateMenu(current)) setStatus("Нет связи с сервером. Используется копия на этом устройстве.", true);
     } finally {
       checkingMenu = false;
     }
@@ -510,7 +532,8 @@ DWR.CloudProfile = (function () {
     addEventListener("online", () => {
       if (profile?.dirty) void flush();
       else if (profile) void checkMenuProgress();
-      else if (!available) getSession(1800).then(() => notify()).catch(() => {});
+      // Возврат сети не должен заменять начатую гостевую партию профилем из сессии.
+      else if (!available && !busy) getSession(1800).then(() => notify()).catch(() => {});
     });
     addEventListener("storage", event => {
       if (profile && event.key === activeKey && read(activeKey) !== profile.id) markConflict(profile);
@@ -521,11 +544,17 @@ DWR.CloudProfile = (function () {
 
   return {
     get hostedGameUrl() { return supported ? null : serverOrigin + "/"; },
+    get localServer() { return false; },
+    get saveMode() {
+      if (!profile) return "guest";
+      if (profile.conflicted || syncFailed) return "error";
+      return profile.dirty ? "pending" : "cloud";
+    },
     get available() { return available; },
     get profileId() { return profile?.id ?? null; },
     get status() { return status; },
     get busy() { return busy; },
     get conflicted() { return Boolean(profile?.conflicted); },
-    init, persist, flush, create, login, logout, rotateKey, newGame, refresh
+    init, persist, flush, create, login, logout, rotateKey, newGame, reconnect, refresh
   };
 })();

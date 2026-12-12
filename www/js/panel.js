@@ -63,7 +63,8 @@ DWR.Panel = (function () {
 
   function actionHint(skill, auto) {
     const T = DWR.PLATFORM.touch;
-    if (!skill) return T ? "Коснитесь навыка, затем цели" : "Нажмите или перетащите навык";
+    if (!skill) return T ? "Коснитесь навыка, затем цели" : "Клавиша или ЛКМ · ПКМ для авто" +
+      (DWR.State.data.settings.skillHotkeys.some(key => key.code === "Escape") ? "" : " · Esc для паузы");
     if (skill.type === "auto") return T ? "Долгое нажатие — переключить авто" : "ПКМ — переключить авто";
     if (auto && skill.manualWhileAuto === false)
       return T ? "Долгое нажатие — отключить авто" : "ПКМ — отключить авто для ручного применения";

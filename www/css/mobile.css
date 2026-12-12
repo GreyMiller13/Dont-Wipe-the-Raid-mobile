@@ -80,9 +80,10 @@ html, body {
   #rotate-notice { display: flex; }
 }
 @media (pointer: coarse) {
+  .scr-cover-copy { top: 84px; }
   .scr-intro { max-width: 390px; margin-block: 26px 24px; font-size: 25px; line-height: 1.28; }
   .scr-cover .btn { min-height: 74px; padding-inline: 7px; gap: 8px; font-size: 24px; }
-  .scr-menu-footer .btn { min-width: 0; }
+  .scr-menu-footer .btn { min-width: 0; font-size: 22px; }
   .scr-camp-player { width: 338px; }
   .scr-player-playlist summary { min-height: 40px; }
   .scr-player-list { --track-height: 44px; }
@@ -92,4 +93,31 @@ html, body {
   .up-tree-page :is(.up-reset, .up-back) { min-height: 48px; }
   .pe-slot-filled, .pe-add { touch-action: none; }
   .pe-add { padding: 8px; margin: -8px; }
+}
+
+/* Верхний слой модального окна уже имеет размеры экрана с учётом выреза. */
+.scr-pause:modal { margin: auto; transform: none; }
+.scr-advice-nav button { width: 40px; height: 40px; }
+@media (max-height: 460px) {
+  .scr-profile { width: 608px; }
+  .scr-profile form { padding: 10px 18px 12px; }
+  .scr-profile .scr-h2 { font-size: 25px; }
+  .scr-profile section { margin-top: 8px; }
+  .scr-profile section p, .scr-profile section .scr-profile-key-hint { margin-bottom: 8px; line-height: 1.3; }
+  .scr-profile section .scr-profile-intro { font-size: 15px; }
+  .scr-profile-choices { grid-template-columns: repeat(auto-fit, minmax(min(204px, 100%), 1fr)); }
+  .scr-guest-choice { margin-top: 8px; padding-top: 4px; }
+  #scr-guest-note { max-width: none; line-height: 1.25; }
+  .scr-pause:modal { padding: 10px 16px 14px; }
+  .scr-pause .scr-h2 { font-size: 29px; line-height: 34px; }
+  .scr-advice { margin-top: 10px; padding: 10px 14px 6px; }
+  .scr-advice h3 { font-size: 19px; line-height: 24px; }
+  .scr-advice p { margin: 4px 0; min-height: 60px; font-size: 15px; line-height: 20px; }
+  .scr-pause-resume { margin-top: 10px; height: 44px; }
+}
+@media (max-height: 340px) {
+  .scr-profile form { padding-block: 6px; }
+  .scr-profile section, .scr-guest-choice { margin-top: 4px; }
+  .scr-profile section p, .scr-profile section .scr-profile-key-hint { margin-bottom: 4px; }
+  .scr-profile-choices .btn { min-height: 42px; }
 }

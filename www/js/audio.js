@@ -66,7 +66,9 @@ DWR.Audio = (function () {
     rift: "evening-of-chaos.mp3",
     dragonCity: "clash-defiant.mp3",
     swamp: "rpg-the-graveyard.mp3",
-    ancientMagic: "call-of-the-void.mp3"
+    ancientMagic: "call-of-the-void.mp3",
+    frostPass: "the-wraiths-of-winter.mp3",
+    lichCastle: "the-hollow-crown.mp3"
   };
   // Атрибуция из assets/out/music/CREDITS.txt доступна и при запуске игры без сервера.
   const musicCredits = [
@@ -87,7 +89,11 @@ DWR.Audio = (function () {
     { file: "rpg-the-graveyard.mp3", title: "RPG - The Graveyard", author: "HitCtrl",
       url: "https://opengameart.org/content/rpg-the-graveyard", license: "CC BY 3.0" },
     { file: "call-of-the-void.mp3", title: "Call of the Void", author: "Music by Mega Pixel Music Lab",
-      url: "https://opengameart.org/content/call-of-the-void", license: "CC BY 4.0" }
+      url: "https://opengameart.org/content/call-of-the-void", license: "CC BY 4.0" },
+    { file: "the-wraiths-of-winter.mp3", title: "The Wraiths of Winter", author: "HitCtrl",
+      url: "https://opengameart.org/content/fantasy-music-the-wraiths-of-winter", license: "CC BY 3.0" },
+    { file: "the-hollow-crown.mp3", title: "The Hollow Crown", author: "Оригинальная тема игры · Codex",
+      url: null, license: null }
   ];
   const creditsByFile = new Map(musicCredits.map(credit => [credit.file, credit]));
   const music = new Map(), samples = new Map(), played = new Map();
@@ -96,6 +102,7 @@ DWR.Audio = (function () {
   const fadeTime = 720;
   let context, effects, volumeMusic = 0.7, volumeSound = 0.8;
   let desiredFile = musicFiles.menu, starting = null, frame = 0, fadeStart = 0, unlocked = false;
+  let musicPaused = false;
   let camp = null;
   let voices = 0;
 
@@ -145,8 +152,14 @@ DWR.Audio = (function () {
     frame = requestAnimationFrame(paintMusic);
   }
 
+  function setMusicPaused(paused) {
+    musicPaused = paused;
+    if (paused) stopThemes();
+    else startMusic();
+  }
+
   function startMusic() {
-    if (!unlocked || document.hidden) return;
+    if (!unlocked || musicPaused || document.hidden) return;
     if (camp) {
       startCampMusic();
       return;
@@ -381,5 +394,5 @@ DWR.Audio = (function () {
     });
   }
 
-  return { init, setTheme, setVolumes, play, enterCamp, campPlayer, musicCredits };
+  return { init, setTheme, setVolumes, setMusicPaused, play, enterCamp, campPlayer, musicCredits };
 })();

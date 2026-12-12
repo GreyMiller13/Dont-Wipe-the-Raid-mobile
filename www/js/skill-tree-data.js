@@ -59,8 +59,8 @@ DWR.SKILL_TREES = {
       costReduction("tauntCost", "Экономная провокация", "−3 ярости к стоимости «Провокации» за ранг.", 3, "taunt", 3)
     ] },
     { id: "resolve", name: "Выживаемость", nodes: [
-      upgradeNode("wHp", "Здоровье", "+15 к максимуму ОЗ воина за ранг.", 15, 10, upgradeStat("wHp", 15)),
-      masteryNode("wHpMastery", "Крепкое здоровье", "+15 к максимуму ОЗ воина за ранг.", 700, upgradeStat("wHp", 15), "wHp", 10),
+      upgradeNode("wHp", "Здоровье", "+18 к максимуму ОЗ воина за ранг.", 15, 10, upgradeStat("wHp", 18)),
+      masteryNode("wHpMastery", "Крепкое здоровье", "+18 к максимуму ОЗ воина за ранг.", 700, upgradeStat("wHp", 18), "wHp", 10),
       upgradeNode("wArmor", "Закалённая броня", "−4% прямого урона по воину за ранг.", 90, 4, upgradeStat("wArmor", 0.04), "wHp", 3),
       masteryNode("wBossGuard", "Стойкость ветерана", "−5% урона воину от спецатак боссов за ранг (до −15%).", 850, upgradeStat("wBossGuard", 0.05), "wArmor", 4)
     ] },
@@ -74,7 +74,7 @@ DWR.SKILL_TREES = {
       heal: "Одиночное лечение",
       massHeal: "Массовое лечение"
     }, nodes: [
-      activeNode("heal", "Лечение", "Восстанавливает герою 25 ОЗ. Авто включено по умолчанию.\nВ авто выбирает раненого с наименьшим числом ОЗ.\n4 маны · перезарядка 8 с · вручную / авто"),
+      activeNode("heal", "Лечение", "Восстанавливает герою 25 ОЗ. Авто включено по умолчанию.\nАвто бережёт ману при лёгких ранах и лечит по наименьшей доле ОЗ.\n4 маны · перезарядка 8 с · вручную / авто"),
       upgradeNode("healPow", "Сила света", "«Лечение» восстанавливает на 8 ОЗ больше за ранг.", 17, 10, upgradeStat("healPow", 8), "heal"),
       masteryNode("healBarrier", "Последний свет", "Если перед «Лечением» у героя меньше 35% ОЗ, он получает щит на 3 с. Щит поглощает по 8 урона за ранг. Новый щит заменяет прежний.", 900, upgradeStat("healBarrier", 8), "healPow", 10),
       upgradeNode("healHaste", "Быстрая молитва", "−0,65 с к перезарядке «Лечения» за ранг.", 75, 4, upgradeStat("healHaste", 0.65), "healPow", 3),
@@ -121,8 +121,8 @@ DWR.SKILL_TREES = {
       upgradeNode("potionSquadHeal", "Целебные пары", "При лечении зельем остальные живые герои получают по 5 ОЗ за ранг.", 150, 3, upgradeStat("potionSquadHeal", 5), "potionStr")
     ] },
     { id: "survival", name: "Выживаемость", nodes: [
-      upgradeNode("pHp", "Здоровье", "+12 к максимуму ОЗ жрицы за ранг.", 80, 4, upgradeStat("pHp", 12)),
-      masteryNode("pHpMastery", "Крепкое здоровье", "+12 к максимуму ОЗ жрицы за ранг.", 700, upgradeStat("pHp", 12), "pHp", 4)
+      upgradeNode("pHp", "Здоровье", "+16 к максимуму ОЗ жрицы за ранг.", 80, 4, upgradeStat("pHp", 16)),
+      masteryNode("pHpMastery", "Крепкое здоровье", "+16 к максимуму ОЗ жрицы за ранг.", 700, upgradeStat("pHp", 16), "pHp", 4)
     ] }
   ] },
   ranger: { name: "Лучник", branches: [
@@ -139,8 +139,8 @@ DWR.SKILL_TREES = {
       upgradeNode("rCrit", "Острый глаз", "Шанс крита стрел и обычной бомбы растёт с 10% до 25% (+3 п. п. за ранг). Крит наносит 150% урона.", 95, 5, upgradeStat("rCrit", 0.03), "rDmg", 2)
     ] },
     { id: "survival", name: "Выживаемость", nodes: [
-      upgradeNode("rHp", "Здоровье", "+12 к максимуму ОЗ лучника за ранг.", 58, 4, upgradeStat("rHp", 12)),
-      masteryNode("rHpMastery", "Крепкое здоровье", "+12 к максимуму ОЗ лучника за ранг.", 700, upgradeStat("rHp", 12), "rHp", 4),
+      upgradeNode("rHp", "Здоровье", "+16 к максимуму ОЗ лучника за ранг.", 58, 4, upgradeStat("rHp", 16)),
+      masteryNode("rHpMastery", "Крепкое здоровье", "+16 к максимуму ОЗ лучника за ранг.", 700, upgradeStat("rHp", 16), "rHp", 4),
       masteryNode("rAreaGuard", "Полевое укрытие", "−5% урона лучнику от атак по области за ранг (до −15%). Действует и на ударные волны.", 700, upgradeStat("rAreaGuard", 0.05), "rHp", 4)
     ] },
     { id: "volley", name: "Мультивыстрел", nodes: [
@@ -178,15 +178,15 @@ DWR.SKILL_TREES = {
   ] },
   raid: { name: "Рейд", branches: [
     { id: "bounty", name: "Трофеи", nodes: [
-      upgradeNode("raidCoins", "Горсть монет", "+8% к базовой награде за обычного врага за ранг. Доли монет накапливаются в течение рейда.", 70, 5, upgradeStat("raidCoins", 8)),
-      upgradeNode("bossCoins", "Награда за босса", "+3 монеты за убийство босса за ранг.", 35, 4, upgradeStat("bossCoins", 3), "raidCoins", 2),
+      upgradeNode("raidCoins", "Горсть монет", "+4% к базовой награде за обычного врага за ранг. Доли монет накапливаются в течение рейда.", 70, 5, upgradeStat("raidCoins", 4)),
+      upgradeNode("bossCoins", "Награда за босса", "+8 монет за убийство босса за ранг.", [24, 1.22], 4, upgradeStat("bossCoins", 8), "raidCoins", 2),
       // Идентификатор узла сохраняет купленные ранги «Находки в сундуке».
       { ...upgradeNode("chestCoins", "Трофеи победителя", "При победе в рейде отряд получает ещё 15%, 25% или 35% от базовой награды за врагов и босса. Бонус зависит от ранга.", 90, 3, upgradeStat("victoryTrophyRank", 1), "raidCoins"),
         prices: [90, 180, 330] }
     ] },
     { id: "contract", name: "Оплата за рейд", nodes: [
-      upgradeNode("roomCoins", "Плата за зачистку", "+1 монета за ранг сразу после зачистки обычной боевой комнаты.", 62, 4, upgradeStat("roomCoins", 1)),
-      upgradeNode("raidVictoryCoins", "Премия за победу", "+5 монет за ранг при победе в рейде.", 55, 4, upgradeStat("raidVictoryCoins", 5), "roomCoins", 2)
+      upgradeNode("roomCoins", "Плата за зачистку", "+1 монета за ранг сразу после зачистки обычной боевой комнаты.", 99, 4, upgradeStat("roomCoins", 1)),
+      upgradeNode("raidVictoryCoins", "Премия за победу", "+12 монет за ранг при победе в рейде.", [36, 1.22], 4, upgradeStat("raidVictoryCoins", 12), "roomCoins", 2)
     ] },
     { id: "pickup", name: "Подбор", nodes: [
       upgradeNode("lootReach", "Длинные руки", "+12 к радиусу подбора монет и зелий за ранг. Для зелий бонус действует и после открытия автоподбора монет.", 35, 4, upgradeStat("lootReach", 12)),
@@ -196,7 +196,7 @@ DWR.SKILL_TREES = {
       upgradeNode("panelSlots", "Дополнительный слот", "+1 ячейка на общей панели навыков за ранг (с 5 до 10).", [120, 1.55], 5, upgradeStat("panelSlots", 1))
     ] },
     { id: "pace", name: "Темп рейда", nodes: [
-      upgradeNode("battleSpeed", "Скорость боя", "После первой победы над боссом локации можно ускорять повторные бои в ней. Ранги открывают ×1,5, ×2 и ×2,5 по очереди.", 60, 3, upgradeStat("battleSpeed", 0.5))
+      upgradeNode("battleSpeed", "Скорость боя", "После первой встречи с боссом можно ускорять следующие рейды в этой локации. Ранги открывают ×1,5, ×2 и ×2,5 по очереди.", 60, 3, upgradeStat("battleSpeed", 0.5))
     ] },
     { id: "runes", name: "Руны", nodes: [
       { ...upgradeNode("purchasedRunes", "Руны навыков", "Каждая покупка даёт 1 руну для открытия навыка героя. Доступно 3 покупки.", 1000, 3, upgradeStat("purchasedRunes", 1)),

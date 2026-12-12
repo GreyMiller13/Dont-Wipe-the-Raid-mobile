@@ -215,12 +215,17 @@ button.bestiary-card:hover,
   position: absolute;
   z-index: 1;
   left: 8%;
-  bottom: calc(100% - var(--portrait-floor));
+  bottom: calc(100% - var(--portrait-floor) + var(--portrait-floor) * var(--figure-lift, 0));
   width: 84%;
   height: 72%;
   object-fit: contain;
   object-position: center bottom;
   filter: drop-shadow(0 8px 9px #000b);
+}
+
+.bestiary-figure[data-kind="snowYeti"],
+.bestiary-figure[data-kind="iceElemental"] {
+  transform: translateY(20px);
 }
 
 .bestiary-notes {

@@ -36,6 +36,7 @@ DWR.ForgeMotion = (function () {
       howl: { height: 147, muzzle: { 0: [137, 104], 11: [167, 65] } } }
   };
   models.swampLich = models.lich;
+  models.castleLich = models.lich;
   const deathHeights = {
     "orc-shield": [120, 110, 98, 57],
     "orc-firebolt": [120, 103, 90, 47],
@@ -49,7 +50,7 @@ DWR.ForgeMotion = (function () {
   const ease = value => value * value * (3 - 2 * value);
 
   function attackPose(attack) {
-    const cast = attack.ritual || attack.buffing || attack.guarding || attack.swampMove;
+    const cast = attack.ritual || attack.buffing || attack.guarding || attack.swampMove || attack.lichMove;
     const pose = attack.howling ? "howl" : attack.heavy ? "smash" : cast ? "cast" : "attack";
     // В момент попадания показан тот же кадр, из которого стартует снаряд.
     const poseT = attack.hit
@@ -183,6 +184,11 @@ DWR.ForgeMotion = (function () {
     return arrow ? atlasPoint(unit, arrow, sample(unit.kind, "attack", contact)) : null;
   }
 
+  function lichChestPoint(unit, pose = "idle", poseT = 0) {
+    const { frame, offset, stretch } = sample("lich", pose, poseT);
+    return DWR.LichCastle.amuletMount(unit, frame, offset, stretch);
+  }
+
   function staffPoint(unit, attack) {
     const staff = models[unit.kind]?.staff;
     if (!staff) return null;
@@ -200,5 +206,6 @@ DWR.ForgeMotion = (function () {
     return { ...atlasPoint(unit, howl.muzzle[frame.frame], frame), height: body * unit.h / largeCell.body * frame.stretch };
   }
 
-  return { draw, attackPose, bowRelease, staffPoint, howlGeometry, atlasFile: kind => models[kind]?.file ?? `forge-${kind}.webp` };
+  return { draw, attackPose, bowRelease, staffPoint, howlGeometry, lichChestPoint, lichWindowPose: { pose: "cast", poseT: 0.48 },
+    atlasFile: kind => models[kind]?.file ?? `forge-${kind}.webp` };
 })();

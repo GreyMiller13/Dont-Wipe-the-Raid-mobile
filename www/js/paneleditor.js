@@ -4,7 +4,6 @@ window.DWR = window.DWR || {};
 
 DWR.PanelEditor = (function () {
   const RESOURCES = { rage: "ярости", focus: "фокуса", mana: "маны" };
-  let toastTimer = null;
 
   function esc(s) {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -24,7 +23,7 @@ DWR.PanelEditor = (function () {
     const panel = S.data.panel;
     if (!S.hasSkill(id) || panel.includes(id)) return;
     const i = slot ?? panel.indexOf(null);
-    if (i < 0) { showToast("Нет свободных слотов"); return; }
+    if (i < 0 || i >= panel.length) return;
     panel[i] = id;
     savePanel();
   }
@@ -34,14 +33,48 @@ DWR.PanelEditor = (function () {
     savePanel();
   }
 
-  // Inline-подсказка на 2 секунды
-  function showToast(msg) {
-    const el = document.getElementById("pe-toast");
-    if (!el) return;
-    el.textContent = msg;
-    el.style.display = "block";
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.style.display = "none"; }, 2000);
+  function bindSelection(page) {
+    let selected = null;
+    const hint = page.querySelector(".pe-loadout .pe-hint");
+    const initial = hint.textContent;
+    const slots = page.querySelectorAll(".pe-slot-filled");
+    function select(option) {
+      selected?.setAttribute("aria-pressed", "false");
+      selected = option;
+      selected?.setAttribute("aria-pressed", "true");
+      const name = selected && DWR.CONFIG.skills[selected.dataset.dragSkill].name;
+      page.classList.toggle("pe-replacing", !!selected);
+      hint.textContent = selected ? `«${name}» · Выберите слот для замены. Повторное нажатие отменяет выбор.` : initial;
+      for (const slot of slots) {
+        const action = selected ? `Заменить на «${name}»` : "Убрать с панели";
+        slot.setAttribute("aria-label", `${slot.dataset.label}. ${action}`);
+        slot.title = `${slot.dataset.label}\n${slot.dataset.detail}\n${action}`;
+      }
+    }
+    select(null);
+    page.addEventListener("click", event => {
+      const card = event.target.closest("[data-drag-skill]");
+      if (!card) return;
+      const panel = DWR.State.data.panel;
+      const id = card.dataset.dragSkill;
+      if (card.hasAttribute("data-slot")) {
+        const slot = Number(card.dataset.slot);
+        if (selected) _place(selected.dataset.dragSkill, slot);
+        else _remove(slot);
+      } else if (panel.includes(null)) _place(id);
+      else {
+        select(selected === card ? null : card);
+        if (selected && event.detail === 0) slots[0].focus();
+      }
+    });
+    page.addEventListener("keydown", event => {
+      if (selected && event.key === "Escape") {
+        event.preventDefault();
+        selected.focus();
+        select(null);
+      }
+    });
+    page.addEventListener("dragstart", () => { if (selected) select(null); });
   }
 
   function bindSkillDrag(page) {
@@ -152,10 +185,25 @@ DWR.PanelEditor = (function () {
   function redraw() {
     const S = DWR.State;
     const data = S.data;
-    const stats = S.stats();
+    const preview = DWR.Sim.createRun();
+    const stats = preview.stats;
+    const full = !data.panel.includes(null);
     const filledCount = data.panel.filter(Boolean).length;
     const stocks = { potion: stats.potionStock, bomb: S.bombStock(stats), noiseBomb: S.bombStock(stats, "noiseBomb") };
     const icon = id => `<img class="pe-skill-icon" src="${DWR.Assets.iconUrl(id)}" alt="" draggable="false">`;
+    function describe(id) {
+      const sk = DWR.CONFIG.skills[id];
+      const auto = S.autoEnabled(id);
+      const action = DWR.Panel.actionHint(sk, auto);
+      if (Object.hasOwn(stocks, id)) {
+        return `${stocks[id] ? `На старте ×${stocks[id]}` : "Подбирается в бою"} · ${action}`;
+      }
+      const { cost, duration } = DWR.Sim.skillStatus(preview, id);
+      const resource = cost ? `${cost} ${RESOURCES[sk.res]}` : "Без затрат";
+      const timing = sk.type === "auto" ? "С автоатакой" : `Перезарядка ${duration.toLocaleString("ru-RU")} с`;
+      const mode = sk.auto ? ` · Авто ${auto ? "вкл." : "выкл."}` : "";
+      return `${resource} · ${timing}${mode} · ${action}`;
+    }
 
     const slots = data.panel.map((item, i) => {
       const hotkey = esc(data.settings.skillHotkeys[i].label);
@@ -165,7 +213,7 @@ DWR.PanelEditor = (function () {
       }
       const sk = DWR.CONFIG.skills[item];
       return `<button class="pe-slot pe-slot-filled" draggable="true" data-slot="${i}" data-drag-skill="${item}"
-        onclick="DWR.PanelEditor._remove(${i})" aria-label="Убрать ${esc(sk.name)}${DWR.PLATFORM.touch ? "" : ". Клавиша " + hotkey}">
+        data-label="${esc(sk.name)}${DWR.PLATFORM.touch ? "" : " · клавиша " + hotkey}" data-detail="${esc(describe(item))}">
         ${keycap}
         ${icon(item)}
         <span class="pe-slot-name">${esc(sk.name)}</span>
@@ -178,13 +226,9 @@ DWR.PanelEditor = (function () {
       .filter(id => S.hasSkill(id) && !data.panel.includes(id))
       .map(id => {
         const sk = DWR.CONFIG.skills[id];
-        const action = DWR.Panel.actionHint(sk);
-        const detail = Object.hasOwn(stocks, id)
-          ? `${stocks[id] ? `На старте ×${stocks[id]}` : "Подбирается в бою"} · ${action}`
-          : `${sk.cost === 0 ? "Без затрат" : sk.cost + " " + RESOURCES[sk.res]} · ${action}`;
-        return `<button class="pe-option" draggable="true" data-drag-skill="${id}" onclick="DWR.PanelEditor._place('${id}')">
-          ${icon(id)} <span><strong>${esc(sk.name)}</strong><small>${detail}</small></span>
-          <span class="pe-add" aria-hidden="true">+</span>
+        return `<button class="pe-option" draggable="true" data-drag-skill="${id}" ${full ? 'aria-pressed="false"' : ""}>
+          ${icon(id)} <span><strong>${esc(sk.name)}</strong><small>${esc(describe(id))}</small></span>
+          <span class="pe-add" aria-hidden="true">${full ? "⇄" : "+"}</span>
         </button>`;
       });
 
@@ -194,30 +238,33 @@ DWR.PanelEditor = (function () {
       <main class="up-page pe-page">
         <header class="up-header">
           <h2 class="scr-h2">Панель навыков</h2>
-          <button class="btn" onclick="DWR.showScreen('location')">Назад</button>
+          <button class="btn pe-back" type="button">Назад</button>
         </header>
         <div class="pe-layout">
           <section class="pe-loadout" aria-labelledby="pe-slots-title">
             <div class="pe-section-head">
               <h3 id="pe-slots-title">Слоты панели <small aria-label="Занято ${filledCount} из ${data.panel.length}">${filledCount} / ${data.panel.length}</small></h3>
-              <button class="btn pe-clear" onclick="DWR.PanelEditor._clear()"${filledCount ? "" : " disabled"}>Очистить панель</button>
+              <button class="btn pe-clear" type="button"${filledCount ? "" : " disabled"}>Очистить панель</button>
             </div>
             <div class="pe-slots" style="--slot-count:${data.panel.length}">${slots}</div>
-            <p class="pe-hint">Перетащите карточку, чтобы поменять её место. Нажмите на занятый слот, чтобы освободить его.</p>
+            <p class="pe-hint" role="status">Перетащите карточку, чтобы поменять её место. Нажмите на занятый слот, чтобы освободить его.</p>
           </section>
           <section class="pe-available" aria-labelledby="pe-available-title">
             <div class="pe-section-head">
               <h3 id="pe-available-title">Доступные навыки и предметы</h3>
-              ${available.length ? `<p class="pe-hint">${DWR.PLATFORM.touch ? "Коснитесь карточки или перетащите её за «+» в нужный слот." : "Нажмите на карточку или перетащите её в нужный слот."}</p>` : ""}
+              ${available.length ? `<p class="pe-hint">${full ? "Панель полна. Нажмите на карточку, затем на слот для замены." : DWR.PLATFORM.touch ? "Коснитесь карточки или перетащите её за «+» в нужный слот." : "Нажмите на карточку или перетащите её в нужный слот."}</p>` : ""}
             </div>
             ${available.length ? `<div class="pe-options">${available.join("")}</div>`
               : '<p class="pe-hint pe-empty">Все доступные навыки и предметы уже на панели.</p>'}
           </section>
         </div>
-        <div class="pe-toast" id="pe-toast" role="status"></div>
       </main>`;
     el.querySelector(".pe-available").scrollTop = scrollTop;
-    bindSkillDrag(el.querySelector(".pe-page"));
+    const page = el.querySelector(".pe-page");
+    page.querySelector(".pe-back").addEventListener("click", () => DWR.showScreen("location"));
+    page.querySelector(".pe-clear").addEventListener("click", _clear);
+    bindSelection(page);
+    bindSkillDrag(page);
   }
 
   return { redraw, _remove, _place, _clear };

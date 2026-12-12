@@ -28,17 +28,26 @@ window.DWR = window.DWR || {};
   };
   DWR.currentScreen = () => current;
 
-  DWR.startRun = async function (location = "dungeon", treasureOnly = false) {
+  window.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.repeat || document.querySelector("dialog[open]")) return;
+    if (current !== "upgrade" && current !== "panel") return;
+    const from = current;
+    DWR.showScreen("location");
+    document.getElementById("scr-btn-" + from)?.focus();
+  });
+
+  DWR.startRun = async function (location = "dungeon", treasureOnly = false, throneOnly = false) {
     const config = DWR.CONFIG.locations[location];
     if (pendingRun || !config?.rooms.length || !DWR.State.locationUnlocked(location)) return;
     if (treasureOnly && !DWR.State.treasureAvailable(location)) return;
+    if (throneOnly && (treasureOnly || !DWR.Run.canReplayThrone(location))) return;
     const request = {};
     pendingRun = request;
     try {
-      await DWR.Assets.preloadRoom(treasureOnly ? config.treasure : config.rooms[0]);
+      const firstRoom = throneOnly ? config.rooms.at(-1) : treasureOnly ? config.treasure : config.rooms[0];
+      await DWR.Assets.preloadRoom(firstRoom);
       if (pendingRun !== request) return;
-      DWR.Run.start(location, treasureOnly);
-      DWR.showScreen("game");
+      if (DWR.Run.start(location, treasureOnly, throneOnly)) DWR.showScreen("game");
     } finally {
       if (pendingRun === request) pendingRun = null;
     }
@@ -94,6 +103,10 @@ window.DWR = window.DWR || {};
       return true;
     }
     if (current === "game") return DWR.Run.onBackButton();
+    if (current === "upgrade" || current === "panel") {
+      DWR.showScreen("location");
+      return true;
+    }
     if (current === "lich-book") { DWR.showScreen("game"); return true; }
     if (current === "camp") {
       document.getElementById("scr-camp-back")?.click();
@@ -108,14 +121,17 @@ window.DWR = window.DWR || {};
   addEventListener("pagehide", saveBeforeLeaving);
   document.addEventListener("visibilitychange", () => {
     lastTs = 0;
-    if (document.hidden) saveBeforeLeaving();
+    if (document.hidden) {
+      if (current === "game" && !DWR.Run.state?.menu) DWR.Run.togglePause(-1, -1);
+      saveBeforeLeaving();
+    }
   });
 
   // Игровой цикл
   function loop(ts) {
     const elapsed = lastTs ? (ts - lastTs) / 1000 : 0;
     lastTs = ts;
-    if (current === "game" && DWR.Run && DWR.Run.frame) DWR.Run.frame(Math.min(0.05, elapsed), elapsed);
+    if (!document.hidden && current === "game" && DWR.Run && DWR.Run.frame) DWR.Run.frame(Math.min(0.05, elapsed), elapsed);
     requestAnimationFrame(loop);
   }
 

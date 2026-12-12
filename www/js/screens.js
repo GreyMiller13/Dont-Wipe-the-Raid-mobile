@@ -1,12 +1,11 @@
-// DWR :: screens.js — DOM-экраны: меню, вступление, журнал обновлений, настройки, выбор локации, итоги.
+// DWR :: screens.js — DOM-экраны: меню, вступление, журнал обновлений, настройки, подготовка к рейду, итоги.
 // Контракт: DWR.Screens.redraw(), DWR.Screens.showResults(r).
 "use strict";
 window.DWR = window.DWR || {};
 
 DWR.Screens = (function () {
 
-  let resultsFilled = false;   // showResults уже заполнил экран итогов — redraw не трогает
-  let selectedLocation = null;
+  let pendingResult = null;    // первый показ отрисует заглушку, затем showResults передаёт результат рейда
   let welcomeImage = null;
   let prologueImage = null;
   let menuProfileId = null;
@@ -21,9 +20,24 @@ DWR.Screens = (function () {
   const menuIconUrl = id => DWR.Assets.assetUrl("menu-" + id + ".png");
   const menuButton = (id, label, attrs = "", priority = "auto") => `
     <button id="scr-btn-${id}" class="btn" ${attrs}>
-      ${["stats", "news", "feedback", "profile"].includes(id) ? `<span class="scr-menu-icon scr-menu-${id}-icon" aria-hidden="true"></span>`
+      ${["stats", "news", "feedback", "profile", "trailer"].includes(id) ? `<span class="scr-menu-icon scr-menu-${id}-icon" aria-hidden="true"></span>`
         : `<img fetchpriority="${priority}" src="${menuIconUrl(id)}" alt="">`}${label}
     </button>`;
+
+  function updateSaveIndicator() {
+    const button = document.getElementById("scr-btn-profile");
+    if (!button) return;
+    const profile = DWR.CloudProfile;
+    const mode = profile.saveMode;
+    const labels = {
+      guest: "Прогресс хранится только на этом устройстве",
+      cloud: profile.localServer ? "Прогресс сохранён в тестовом профиле" : "Прогресс сохранён в облаке",
+      pending: "Идёт синхронизация прогресса…",
+      error: "Ошибка синхронизации. Откройте профиль."
+    };
+    button.dataset.mode = mode;
+    button.querySelector("#scr-save-indicator").textContent = labels[mode];
+  }
 
   // ---------- Экран: главное меню ----------
   function renderMenu() {
@@ -42,14 +56,16 @@ DWR.Screens = (function () {
           <p class="scr-intro">Веди отряд в бой. Вернись с победой. И снова в рейд.</p>
           <div class="scr-menu-actions">
             ${started ? menuButton("continue", "Продолжить") : ""}
-            ${menuButton("new", "Новая игра", confirmNew ? 'aria-haspopup="dialog" aria-controls="scr-confirm-new"' : "")}
+            ${menuButton("new", "Новая игра", `aria-haspopup="dialog" aria-controls="${cloud ? "scr-confirm-new" : "scr-profile"}"`)}
+            ${menuButton("trailer", "Трейлер", 'aria-haspopup="dialog"')}
           </div>
         </div>
         <div class="scr-menu-footer">
           <div class="scr-menu-utilities">
             ${started ? menuButton("stats", "Статистика", 'aria-haspopup="dialog" aria-controls="scr-raid-stats"') : ""}
             ${menuButton("settings", "Настройки", 'aria-haspopup="dialog"')}
-            ${menuButton("profile", "Профиль", 'aria-haspopup="dialog" aria-controls="scr-profile"')}
+            ${menuButton("profile", 'Профиль<span id="scr-save-indicator" role="tooltip"></span>',
+              'aria-label="Профиль" aria-describedby="scr-save-indicator" aria-haspopup="dialog" aria-controls="scr-profile"')}
           </div>
           <div class="scr-menu-utilities">
             ${menuButton("news", "Что нового", 'aria-controls="screen-news"')}
@@ -76,24 +92,28 @@ DWR.Screens = (function () {
     };
     const flags = { started: true, welcomePending: hasWelcome, prologuePending: hasPrologue };
     const startLocalGame = () => {
-      S.reset();
-      Object.assign(S.data, flags);
+      S.restore(S.newGameData(flags));
       S.save();
       continueGame();
     };
 
     const newButton = el.querySelector("#scr-btn-new");
-    if (hasPrologue && confirmNew) newButton.addEventListener("click", () => preloadPrologue("low"));
+    if (hasPrologue) newButton.addEventListener("click", () => preloadPrologue("low"));
     if (started) {
       el.querySelector("#scr-btn-continue").addEventListener("click", continueGame);
       bindDialog(el.querySelector("#scr-btn-stats"), el.querySelector("#scr-raid-stats"));
     }
-    if (confirmNew) {
-      bindNewGame(newButton, el.querySelector("#scr-confirm-new"), cloud, flags, cloud ? continueGame : startLocalGame);
-    } else newButton.addEventListener("click", startLocalGame);
+    const confirmDialog = el.querySelector("#scr-confirm-new");
+    if (confirmNew) bindNewGame(cloud ? newButton : null, confirmDialog, cloud, flags, cloud ? continueGame : startLocalGame);
+    if (!cloud) newButton.addEventListener("click", () => DWR.ProfileDialog.offer({
+      flags, continueGame,
+      playGuest: () => started ? confirmDialog.showModal() : startLocalGame()
+    }));
+    el.querySelector("#scr-btn-trailer").addEventListener("click", showTrailer);
     el.querySelector("#scr-btn-news").addEventListener("click", () => DWR.showScreen("news"));
     bindSettings(el);
     DWR.ProfileDialog.bind(el.querySelector("#scr-btn-profile"));
+    updateSaveIndicator();
     const feedback = el.querySelector("#scr-feedback");
     bindDialog(el.querySelector("#scr-btn-feedback"), feedback);
     feedback.querySelector("#scr-btn-feedback-open").addEventListener("click", () => feedback.close());
@@ -102,6 +122,7 @@ DWR.Screens = (function () {
 
   document.addEventListener("cloudprofilechange", event => {
     if (DWR.currentScreen?.() !== "menu") return;
+    updateSaveIndicator();
     if (!event.detail?.progressChanged && (DWR.CloudProfile?.profileId ?? null) === menuProfileId) return;
     if (document.querySelector('#scr-confirm-new[aria-busy="true"]')) return;
     renderMenu();
@@ -151,7 +172,7 @@ DWR.Screens = (function () {
     return prologueImage;
   }
 
-  function renderIllustratedScreen(id, title, image, buttonLabel, onContinue) {
+  function renderIllustratedScreen(id, title, image, buttonLabel, onContinue, caption) {
     const el = document.getElementById("screen-" + id);
     el.innerHTML = `
       <main class="scr-prologue" aria-label="${title}" tabindex="-1">
@@ -160,7 +181,15 @@ DWR.Screens = (function () {
     const main = el.querySelector("main");
     if (image) {
       image.fetchPriority = "high";
-      main.prepend(image);
+      if (caption) {
+        const figure = document.createElement("figure");
+        figure.className = "scr-illustration";
+        figure.innerHTML = `<figcaption>${caption}</figcaption>`;
+        figure.prepend(image);
+        main.prepend(figure);
+      } else {
+        main.prepend(image);
+      }
     }
     el.querySelector("button").addEventListener("click", onContinue, { once: true });
     main.focus();
@@ -302,9 +331,10 @@ DWR.Screens = (function () {
   }
 
   function newGameDialog(cloud, started) {
+    const destination = DWR.CloudProfile.localServer ? "в тестовом профиле" : "в облачном профиле";
     const description = cloud
-      ? started ? "Текущий прогресс в облачном профиле будет перезаписан." : "Новая игра будет сохранена в облачном профиле."
-      : "Текущий прогресс будет перезаписан.";
+      ? started ? `Текущий прогресс ${destination} будет перезаписан.` : `Новая игра будет сохранена ${destination}.`
+      : "Гостевой прогресс на этом устройстве будет перезаписан.";
     return `
       <dialog class="scr-dialog" id="scr-confirm-new" aria-labelledby="scr-confirm-title" aria-describedby="scr-confirm-description">
         <form method="dialog">
@@ -332,7 +362,8 @@ DWR.Screens = (function () {
       dialog.setAttribute("aria-busy", String(value));
       controls.forEach(button => { button.disabled = value; });
     };
-    bindDialog(trigger, dialog);
+    if (trigger) bindDialog(trigger, dialog);
+    else bindDialogBackdrop(dialog);
     dialog.addEventListener("cancel", event => { if (pending) event.preventDefault(); });
     dialog.addEventListener("close", () => { error.textContent = ""; });
     confirm.addEventListener("click", async () => {
@@ -363,7 +394,7 @@ DWR.Screens = (function () {
             <h2 class="scr-h2" id="scr-feedback-title">Оставить отзыв</h2>
             <button class="btn scr-dialog-close" aria-label="Закрыть окно отзыва"></button>
           </header>
-          <p class="scr-confirm-description" id="scr-feedback-description">Поделитесь впечатлениями об игре. Опрос откроется в новой вкладке.</p>
+          <p class="scr-confirm-description" id="scr-feedback-description">Поделитесь впечатлениями об игре. Опрос откроется в браузере.</p>
           <footer class="scr-dialog-footer scr-confirm-actions">
             <button class="btn" autofocus>Отмена</button>
             <a id="scr-btn-feedback-open" class="btn btn-gold" href="https://forms.gle/oQGVLpw3C9i8bax58"
@@ -461,18 +492,17 @@ DWR.Screens = (function () {
       <li class="scr-music-track">
         <div>
           <strong>${title}</strong>
-          <div class="scr-music-attribution">${author} ·
-            <a href="${musicLicenses[license]}" target="_blank" rel="noopener">${license}</a>
-          </div>
+          <div class="scr-music-attribution">${author}${musicLicenses[license] ? ` ·
+            <a href="${musicLicenses[license]}" target="_blank" rel="noopener">${license}</a>` : ""}</div>
         </div>
-        <button class="btn scr-copy-track" type="button" data-url="${url}"
+        ${url ? `<button class="btn scr-copy-track" type="button" data-url="${url}"
           aria-label="Скопировать ссылку на ${title}" title="Скопировать ссылку">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="8" y="8" width="12" height="12" rx="2"/>
             <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>
           </svg>
-        </button>
+        </button>` : ""}
       </li>`).join("");
     return `
       <dialog class="scr-dialog scr-music-credits" id="scr-music-credits" aria-labelledby="scr-music-credits-title"
@@ -496,6 +526,58 @@ DWR.Screens = (function () {
   function bindDialog(trigger, dialog) {
     trigger.addEventListener("click", () => dialog.showModal());
     bindDialogBackdrop(dialog);
+  }
+
+  function showTrailer() {
+    // Создаём плеер только по запросу и вне меню, которое может обновить облачный профиль.
+    const dialog = document.createElement("dialog");
+    dialog.className = "scr-dialog scr-trailer";
+    dialog.setAttribute("aria-labelledby", "scr-trailer-title");
+    dialog.innerHTML = `
+      <form method="dialog" class="scr-dialog-header">
+        <h2 class="scr-h2" id="scr-trailer-title">Трейлер</h2>
+        <button class="btn scr-dialog-close" aria-label="Закрыть трейлер"></button>
+      </form>
+      <div class="scr-trailer-player">
+        <video controls playsinline preload="none" aria-label="Трейлер Don't Wipe the Raid" autofocus></video>
+        <div class="scr-trailer-error" hidden>
+          <p role="alert">Не удалось загрузить трейлер.</p>
+          <button type="button" class="btn btn-gold">Попробовать снова</button>
+        </div>
+      </div>`;
+    const video = dialog.querySelector("video");
+    const error = dialog.querySelector(".scr-trailer-error");
+    const retry = error.querySelector("button");
+    const pauseWhenHidden = () => { if (document.hidden) video.pause(); };
+    const play = () => {
+      error.hidden = true;
+      video.src = "assets/video/trailer-ru-720p.mp4?v=1";
+      video.focus();
+      // Если браузер запретил автозапуск, остаётся штатная кнопка воспроизведения.
+      video.play().catch(() => {});
+    };
+    video.addEventListener("error", () => {
+      if (!dialog.open) return;
+      error.hidden = false;
+      retry.focus();
+    });
+    retry.addEventListener("click", play);
+    bindDialogBackdrop(dialog);
+    dialog.addEventListener("close", () => {
+      document.removeEventListener("visibilitychange", pauseWhenHidden);
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+      dialog.remove();
+      DWR.Audio.setMusicPaused(false);
+      document.getElementById("scr-btn-trailer")?.focus();
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    document.addEventListener("visibilitychange", pauseWhenHidden);
+    DWR.Audio.setMusicPaused(true);
+    video.volume = Math.max(S.data.settings.music, S.data.settings.sound);
+    play();
   }
 
   function bindExit(menu) {
@@ -621,6 +703,11 @@ DWR.Screens = (function () {
     });
     dialog.addEventListener("keydown", event => {
       if (activeSlot === null && (!event.repeat || !capturedCode)) return;
+      if (event.key === "Escape" && activeSlot !== null) {
+        event.preventDefault();
+        cancel.click();
+        return;
+      }
       const key = DWR.Input.readSkillKey(event);
       if (activeSlot === null && key?.code !== capturedCode) return;
       event.preventDefault();
@@ -642,9 +729,8 @@ DWR.Screens = (function () {
     updateSlots();
   }
 
-  // ---------- Экран: выбор локации ----------
+  // ---------- Экран: подготовка к рейду ----------
   function returnToPreparation() {
-    selectedLocation = null;
     DWR.showScreen("location");
   }
 
@@ -661,12 +747,6 @@ DWR.Screens = (function () {
   ];
   const lichBattlePlan = { image: "lich-diary-battle-plan.webp", title: "План боя",
     alt: "На привале жрица показывает амулет в дневнике. Отряд намечает удар, когда Лич откроет портал, и собирается в путь." };
-  const lichDiaryScenes = new Map([
-    ["priestess", { image: "lich-diary-priestess-thoughts.webp", title: "Мысли жрицы",
-      alt: "Жрица читает ритуал у костра, представляет свою руку костяной и прикрывает дневник." }],
-    ["victory", lichBattlePlan],
-    ["fear", lichBattlePlan]
-  ]);
 
   function lichDiaryDialog() {
     return `
@@ -702,23 +782,30 @@ DWR.Screens = (function () {
       const page = pages[index];
       image.alt = page.alt;
       image.src = "assets/backgrounds/" + page.image;
-      caption.textContent = page.title;
+      // Реплика воина для отложенной концовки «Проклятие ужаса».
+      // caption.textContent = page === lichBattlePlan && S.lichEndingRoute() === "fear"
+      //   ? "План боя. «Только бы снова не дрогнуть», — шепчет воин." : page.title;
+      caption.textContent = (index + 1) + " / " + pages.length + "  ·  " + page.title;
       prev.disabled = index === 0;
       next.disabled = index === pages.length - 1;
       if (active === prev && prev.disabled) next.focus();
       if (active === next && next.disabled) prev.focus();
     }
 
-    trigger.addEventListener("click", () => {
-      const { lichDiaryDeciphered, lichFinalRoute } = S.data;
-      pages = lichDiaryRunes;
-      if (lichDiaryDeciphered) {
-        const scene = lichDiaryScenes.get(lichFinalRoute);
-        pages = scene ? [...lichDiaryTranslation, scene] : lichDiaryTranslation;
+    image.addEventListener("load", () => {
+      if (dialog.open && DWR.currentScreen() === "camp" && pages[index] === lichBattlePlan &&
+          image.currentSrc.endsWith("/" + lichBattlePlan.image) && image.naturalWidth > 0) {
+        S.markLichBattlePlanSeen();
+        el.querySelector(".scr-diary-link").textContent = "Дневник Лича";
       }
+    });
+    function openDiary() {
+      pages = S.data.lichDiaryDeciphered ? [...lichDiaryTranslation, lichBattlePlan] : lichDiaryRunes;
       showPage(0);
       dialog.showModal();
-    });
+    }
+    trigger.addEventListener("click", openDiary);
+    el.querySelector(".scr-diary-link").addEventListener("click", openDiary);
     prev.addEventListener("click", () => showPage(index - 1));
     next.addEventListener("click", () => showPage(index + 1));
     dialog.addEventListener("keydown", e => {
@@ -823,7 +910,9 @@ DWR.Screens = (function () {
       <main class="scr-campsite" aria-label="Привал">
         <img class="scr-campsite-art" fetchpriority="high" src="assets/backgrounds/${art}" alt="${hasDiary ? "Жрица держит раскрытый дневник у костра." : "Герои отдыхают у костра."}">
         <button type="button" class="btn" id="scr-camp-back">К подготовке</button>
-        ${hasDiary ? `<div class="scr-lich-diary-hotspot">
+        ${hasDiary ? `<button type="button" class="btn scr-diary-link" aria-haspopup="dialog" aria-controls="scr-lich-diary">
+          ${S.data.lichDiaryDeciphered && !S.data.lichBattlePlanSeen ? "Дневник Лича · Новый план боя" : "Дневник Лича"}</button>
+        <div class="scr-lich-diary-hotspot">
           <button class="scr-lich-diary-trigger" type="button" aria-haspopup="dialog" aria-controls="scr-lich-diary" aria-label="Открыть дневник лича"></button>
         </div>` : ""}
         ${campPlayerPanel()}
@@ -847,8 +936,11 @@ DWR.Screens = (function () {
     ["upgrade", "Прокачка"], ["camp", "Привал", 'aria-controls="screen-camp"'],
     ["panel", "Панель навыков"], ["bestiary", "Бестиарий"]
   ];
-  const unlockedLocations = () => Object.keys(DWR.CONFIG.locations).filter(S.locationUnlocked);
-  const nextLocation = unlocked => unlocked.find(id => !S.locationCleared(id)) ?? unlocked.at(-1);
+  function campaignLocation() {
+    // Если после босса игру закрыли, сначала вернём отряд за пропущенной наградой.
+    const unlocked = Object.keys(DWR.CONFIG.locations).filter(S.locationUnlocked);
+    return unlocked.find(S.treasureAvailable) ?? unlocked.find(id => !S.locationCleared(id)) ?? unlocked.at(-1);
+  }
 
   function preparationView(id) {
     const assets = DWR.Assets;
@@ -856,7 +948,8 @@ DWR.Screens = (function () {
     const potions = S.hasSkill("potion") && panel.includes("potion") ? stats.potionStock : 0;
     const bombs = panel.includes("bomb") ? S.bombStock(stats) : 0;
     const noiseBombs = panel.includes("noiseBomb") ? S.bombStock(stats, "noiseBomb") : 0;
-    const roomIndex = DWR.CONFIG.locations[id].rooms[0];
+    const location = DWR.CONFIG.locations[id];
+    const roomIndex = S.treasureAvailable(id) ? location.treasure : location.rooms[0];
     return {
       roomIndex,
       art: assets.roomUrl(DWR.CONFIG.rooms[roomIndex]),
@@ -873,7 +966,7 @@ DWR.Screens = (function () {
 
   function preloadPreparation() {
     const screen = DWR.currentScreen();
-    const { roomIndex, art, coin, rune, supplies, party } = preparationView(nextLocation(unlockedLocations()));
+    const { roomIndex, art, coin, rune, supplies, party } = preparationView(campaignLocation());
     const urls = [art, coin, rune, ...supplies.map(item => item.url), ...party.map(hero => hero.portrait),
       ...preparationActions.map(([id]) => menuIconUrl(id))];
     const images = urls.map(url => {
@@ -891,22 +984,74 @@ DWR.Screens = (function () {
     return Promise.all(Array.from(images, image => image.decode().catch(() => {})));
   }
 
-  function renderLocation(direction = 0) {
+  const tactics = {
+    dungeon: "Отметьте короля «Меткой охотника». Она усиливает урон всего отряда по цели.",
+    crypt: "Убейте скелета-мага до конца ритуала, иначе он вернёт павшего в бой.",
+    wilds: "Если враг обошёл воина, используйте «Провокацию», чтобы защитить жрицу.",
+    forge: "Приберегите сильные атаки для заряда горна. Чтобы сбить его, нанесите " +
+      DWR.CONFIG.enemies.krag.furnace.interruptDamage + " урона за " + DWR.CONFIG.enemies.krag.furnace.duration + " с.",
+    rift: "Примените «Рассеять заклинание» к огненному плащу. Шумовая бомба прервёт «Земляной кол».",
+    dragonCity: "Бейте шамана первым. Если он успел усилить союзников, снимите усиление.",
+    swamp: "Снимите печать с раненого героя и прервите залп Лича шумовой бомбой.",
+    ancientMagic: "Сначала уничтожьте смотрителей. Без них дозорным некому чинить броню.",
+    frostPass: "Примените «Рассеять заклинание» к замёрзшему герою. Шумовая бомба прерывает ледяное дыхание.",
+    lichCastle: "Бейте по обелискам навыками. В тронном зале берегите «Меткий выстрел» для амулета."
+  };
+  function resultHint(id) {
+    if (S.data.lichDiaryDeciphered && S.data.lichDiaryFound && !S.data.lichBattlePlanSeen)
+      return "Дневник Лича расшифрован. На привале откройте третью страницу и изучите план боя.";
+    if (id === "lichCastle") {
+      if (!S.data.lichDiaryFound) return "Заберите дневник Лича в сокровищнице Мрачных топей.";
+      if (!S.data.lichDiaryDeciphered) return "Заберите манускрипт в сокровищнице Древней магии, чтобы прочесть дневник.";
+      if (!S.data.panel.some(skill => ["fireball", "preciseShot", "fireTornado", "bomb", "multishot"].includes(skill)))
+        return "Добавьте на панель «Меткий выстрел» или «Фаербол». Обычные атаки не повредят обелискам.";
+    }
+    if (S.treasureAvailable(id)) return "Заберите награду в сокровищнице. Повторно побеждать босса не придётся.";
+    if (id === "dungeon" && !S.locationCleared(id) && S.data.runes)
+      return "В «Прокачке» потратьте первую руну на навык. Для начала подойдёт «Меткий выстрел».";
+    if (!S.data.panel.includes("heal"))
+      return "Добавьте «Лечение» на панель навыков, чтобы жрица могла помогать отряду.";
+    return tactics[id];
+  }
+  const locationLore = {
+    dungeon: "Гоблины стащили в старые темницы всё золото округи. Их король спит на куче чужих монет.",
+    crypt: "По ночам под кладбищем звонит колокол. С каждым ударом в пустых доспехах просыпается ещё один страж.",
+    wilds: "Лесники метили дорогу зарубками. За ручьём на стволах остались только следы когтей.",
+    forge: "Мехи давно истлели, а горн всё ещё пылает. Из глубины горы доносятся удары молота.",
+    rift: "Трещина расколола гору до самого сердца. Внизу над рекой огня смыкаются каменные пальцы.",
+    dragonCity: "Гномы заперли ворота изнутри. Чёрный дракон вошёл через свод главного зала.",
+    swamp: "В чёрной воде дрожат огни затонувшего храма. Над водой уцелел лишь алтарь.",
+    ancientMagic: "Маги покинули эти залы много веков назад. Серебряный дозорный всё ещё ждёт смены.",
+    frostPass: "Последний караван так и не добрался до перевала. В метель над ледником звенят его колокольчики.",
+    lichCastle: "В окнах крепости горит мертвенно-синий свет. За дверями тронного зала кто-то тихо листает книгу."
+  };
+
+  function bindRaidStart(button, id, treasureOnly = false, throneOnly = false) {
+    button.addEventListener("click", async () => {
+      const label = button.textContent;
+      const status = button.closest("main").querySelector(".scr-raid-load-status");
+      button.disabled = true;
+      button.textContent = "Загрузка…";
+      status.hidden = true;
+      try {
+        await DWR.startRun(id, treasureOnly, throneOnly);
+      } catch {
+        status.textContent = "Не удалось загрузить рейд. Попробуйте ещё раз.";
+        status.hidden = false;
+      } finally {
+        button.disabled = false;
+        button.textContent = label;
+      }
+    });
+  }
+
+  function renderLocation() {
     const el = document.getElementById("screen-location");
     if (!el) return;
-    const unlocked = unlockedLocations();
-    const id = unlocked.includes(selectedLocation) ? selectedLocation : nextLocation(unlocked);
-    selectedLocation = id;
+    const id = campaignLocation();
     const location = DWR.CONFIG.locations[id];
-    const index = unlocked.indexOf(id);
-    const left = index > 0, right = index + 1 < unlocked.length;
     const treasure = S.treasureAvailable(id);
-    const cleared = S.locationCleared(id);
     const { roomIndex, art, coin, rune, supplies, party } = preparationView(id);
-    const arrow = (side, label, enabled) => `
-      <button class="btn scr-carousel-arrow scr-carousel-${side}" aria-label="${label}" ${enabled ? "" : "disabled"}>
-        <span aria-hidden="true"></span>
-      </button>`;
     el.innerHTML = `
       <main class="scr-location scr-camp">
         <header class="scr-statusbar">
@@ -919,20 +1064,13 @@ DWR.Screens = (function () {
           </div>
         </header>
         <div class="scr-raid-grid">
-          <section class="scr-carousel" aria-label="Выбор локации">
-            <div class="scr-card-location">
-              <img class="scr-carousel-art${direction ? " scr-art-enter" : ""}" fetchpriority="high" src="${art}" alt="">
-              <div class="scr-carousel-info">
-                <h3>${location.name}</h3>
-                <p class="scr-location-meta${cleared ? " scr-location-cleared" : ""}">${cleared ? "Пройдена" : "Не пройдена"}</p>
-                <div class="scr-location-buttons">
-                  <button class="btn btn-gold" id="scr-btn-fight">В бой</button>
-                  ${treasure ? '<button class="btn" id="scr-btn-treasure">Сокровищница</button>' : ""}
-                </div>
-                <p class="scr-raid-load-status" role="status" hidden></p>
-              </div>
-              ${arrow("prev", "Предыдущая локация", left)}
-              ${arrow("next", "Следующая локация", right)}
+          <section class="scr-card-location" aria-labelledby="scr-location-title">
+            <img class="scr-location-art" fetchpriority="high" src="${art}" alt="">
+            <div class="scr-location-info">
+              <h3 id="scr-location-title">${location.name}</h3>
+              <p>${locationLore[id]}</p>
+              <button class="btn btn-gold" id="scr-btn-fight">${treasure ? "Забрать награду" : "В бой"}</button>
+              <p class="scr-raid-load-status" role="status" hidden></p>
             </div>
           </section>
           <section class="scr-party" aria-label="Герои и подготовка">
@@ -952,52 +1090,15 @@ DWR.Screens = (function () {
 
     el.querySelector("#scr-btn-menu").addEventListener("click", () => DWR.showScreen("menu"));
     el.querySelector("#scr-btn-camp").addEventListener("click", () => DWR.showScreen("camp"));
-    function select(step) {
-      const target = unlocked[index + step];
-      if (!target) return;
-      DWR.cancelPendingRun();
-      selectedLocation = target;
-      renderLocation(step);
-      const button = el.querySelector(step > 0 ? ".scr-carousel-next" : ".scr-carousel-prev");
-      (button.disabled ? el.querySelector(step > 0 ? ".scr-carousel-prev" : ".scr-carousel-next") : button).focus();
-    }
-    el.querySelector(".scr-carousel-prev").addEventListener("click", () => select(-1));
-    el.querySelector(".scr-carousel-next").addEventListener("click", () => select(1));
-    el.querySelector(".scr-carousel").addEventListener("keydown", e => {
-      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-      e.preventDefault();
-      select(e.key === "ArrowLeft" ? -1 : 1);
-    });
     const page = el.firstElementChild;
     const isCurrent = () => page.isConnected && DWR.currentScreen() === "location";
     const fight = page.querySelector("#scr-btn-fight");
-    const vault = page.querySelector("#scr-btn-treasure");
-    const status = page.querySelector(".scr-raid-load-status");
-    const buttons = [fight, vault].filter(Boolean);
-    async function start(button, treasureOnly) {
-      const label = button.textContent;
-      buttons.forEach(action => { action.disabled = true; });
-      button.textContent = "Загрузка…";
-      status.hidden = true;
-      try {
-        await DWR.startRun(id, treasureOnly);
-      } catch {
-        if (isCurrent()) {
-          status.hidden = false;
-          status.textContent = "Не удалось загрузить бой. Попробуйте ещё раз.";
-        }
-      } finally {
-        buttons.forEach(action => { action.disabled = false; });
-        button.textContent = label;
-      }
-    }
-    fight.addEventListener("click", () => start(fight, false));
-    vault?.addEventListener("click", () => start(vault, true));
+    bindRaidStart(fight, id, treasure);
     el.querySelector("#scr-btn-upgrade").addEventListener("click", () => DWR.showScreen("upgrade"));
     el.querySelector("#scr-btn-panel").addEventListener("click", () => DWR.showScreen("panel"));
     el.querySelector("#scr-btn-bestiary").addEventListener("click", () => DWR.showScreen("bestiary"));
 
-    // Даём игроку открыть соседний экран или пролистать карточку до начала боевой загрузки.
+    // Даём игроку открыть соседний экран до начала боевой загрузки.
     imagesReady(page.querySelectorAll("img")).then(() => {
       if (!isCurrent()) return;
       setTimeout(() => {
@@ -1010,8 +1111,11 @@ DWR.Screens = (function () {
 
   // ---------- Экран: итоги забега ----------
   const combatNumbers = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 });
-  const heroAttacks = { sword: "Автоатака мечом", arrow: "Автовыстрел из лука" };
+  const heroAttacks = { sword: "Автоатака мечом", arrow: "Автовыстрел из лука", guardLoss: "Разрушение обелиска" };
   const enemyAttacks = {
+    plagueAura: "Чумная аура", plagueBurst: "Чумной взрыв",
+    frostBolt: "Ледяной шар", yetiSlam: "Удар о землю", iceVortex: "Ледяной вихрь",
+    iceBreath: "Ледяное дыхание", frostPassCold: "Ледяная стужа",
     melee: "Удар в ближнем бою", enemy: "Удар в ближнем бою", enemyArrow: "Выстрел из лука",
     necroticOrb: "Шар некротической энергии", necroticBeam: "Некротический луч",
     firebolt: "Огненный болт", bite: "Укус", claw: "Удар когтями", clawWave: "Волна от удара когтями",
@@ -1063,7 +1167,7 @@ DWR.Screens = (function () {
         (amount.armor ? row("По броне", `+ ${combatNumber(amount.armor)}`, true) : ""));
     const healingRows = [...healing]
       .map(([skill, amount]) => row(skillName(skill), `${combatNumber(amount)} ОЗ`));
-    const attacker = DWR.CONFIG.enemies[death?.enemy]?.name ?? "Неизвестный источник";
+    const attacker = DWR.CONFIG.enemies[death?.enemy]?.name ?? (death?.ability === "frostPassCold" ? "Снежный перевал" : "Неизвестный источник");
     const cause = DWR.CONFIG.effects[death?.ability]?.name ?? enemyAttacks[death?.ability] ?? "Урон";
     const redirected = death?.redirectedFrom
       ? `<small>Урон перенаправлен с героя «${DWR.CONFIG.heroes[death.redirectedFrom].name}»</small>` : "";
@@ -1132,17 +1236,62 @@ DWR.Screens = (function () {
     select?.addEventListener("change", draw);
   }
 
+  /* Эти две сюжетные ветки отложены.
+  const lichEpilogues = {
+    fear: {
+      title: "Проклятие ужаса", image: "lich-epilogue-fear.webp",
+      alt: "Лич протягивает руку, и отряд в ужасе покидает зал. На троне вновь смыкается тьма.",
+      passages: ["«Вы всегда находили дорогу назад. Найдите её и теперь». Воин первым опускает щит. Жрица хочет окликнуть его, но у неё перехватывает горло. В дверях лучник всё-таки оборачивается. Лич по-прежнему сидит на троне."]
+    },
+    priestess: {
+      title: "Новый Лич", image: "lich-epilogue-priestess.webp",
+      alt: "У поверженного Лича жрица вспоминает гибель товарища. Она повторяет ритуал и костяными пальцами поднимает корону.",
+      passages: ["Лич рассыпается в прах. Рядом с треснувшим амулетом лежит корона. Жрица вспоминает, как держала на руках павшего товарища и как погас свет под её ладонью.",
+        "«В следующий раз я смогу его вернуть». Она чертит в золе руны из дневника и прижимает к груди свой амулет. Корону поднимает уже костяная рука."]
+    },
+  };
+  */
+
+  function renderLichVictory(result) {
+    const comic = new Image(1536, 1024);
+    comic.alt = "Жрица разбивает амулет Лича. Корона и осколки остаются у трона. Воин, лучник и жрица возвращаются в гильдию, где их встречает глава.";
+    comic.fetchPriority = "high";
+    comic.src = "assets/backgrounds/lich-epilogue-victory.webp?v=2";
+    const portrait = new Image(1280, 720);
+    portrait.alt = "Глава гильдии поднимает кружку за вернувшийся отряд.";
+    renderIllustratedScreen("results", "Истинная победа", comic, "Далее", () => {
+      renderIllustratedScreen("results", "Поздравление главы гильдии", portrait, "Далее", () => {
+        renderResults(result);
+        document.querySelector("#screen-results main")?.focus();
+      }, `
+        <h2>С победой, глава рейда!</h2>
+        <p>Лич уже открывал портал, и всё же ты успел заметить, что его амулет уязвим. Ты выбрал верный миг для удара, и на этот раз Личу не удалось сбежать.</p>
+        <p>Ты хорошо командовал. Знал, когда воину держать удар, когда жрице поберечь силы и когда лучнику пора бить в полную силу. В разгар боя ты видел, что нужно каждому из троих. Под твоим началом они одолели врага, за которым так долго шли.</p>
+        <p>За тебя, глава рейда, и за отряд, который ты привёл к победе!</p>`);
+    });
+    portrait.fetchPriority = "low";
+    portrait.src = "assets/backgrounds/guild-master-victory.webp?v=1";
+  }
+
   function renderResults(result) {
     const el = document.getElementById("screen-results");
     if (!el) return;
-    const titles = { win: "Победа!", wipe: "Отряд пал…", retreat: "Отступление", explored: "Отряд дошёл до зала награды" };
+    const titles = { win: result?.treasureOnly ? "Награда получена" : "Победа!", wipe: "Отряд пал…", retreat: "Отступление",
+      explored: DWR.CONFIG.locations[result?.location]?.explorationResult ?? "Отряд дошёл до зала награды" };
     const reason = result?.reason || "retreat";
-    const title = result?.treasureOnly && reason === "win" ? "Награда получена" : titles[result?.reason] || "Забег завершён";
+    const title = result?.lichEscape ? "Группа не знает, как победить Лича…" : titles[result?.reason] || "Забег завершён";
     const { coins = 0, runes = 0, victoryTrophies = 0, roomsCleared = 0, roomsTotal = 0, roomId = 1, location = "dungeon",
       party = [], combatReports = [] } = result || {};
     const locations = DWR.CONFIG.locations;
     const nextId = Object.keys(locations).find(id => locations[id].unlockAfter === location);
     const showNext = reason === "win" && locations[location].continueOnWin && S.locationUnlocked(nextId);
+    const replayThrone = location === "lichCastle" && DWR.Run.canReplayThrone(location);
+    const hint = reason === "wipe" ? resultHint(location)
+      : result?.lichEscape || (S.data.lichDiaryDeciphered && !S.data.lichBattlePlanSeen) ? resultHint(location)
+      : reason === "retreat" ? "Собранная добыча сохранена. Перед следующим рейдом загляните в «Прокачку»."
+      : location === "lichCastle" && result?.lichEnding ? "Кампания завершена. Время в рейдах за всю игру — " + raidDuration(S.data.raidStats.seconds) + "."
+      : showNext ? "Дальше — «" + locations[nextId].name + "»." : "";
+    const attempts = S.data.raidStats.locations[location]?.attempts;
     const room = DWR.CONFIG.rooms.find(room => room.id === roomId) ?? { id: roomId };
     const roster = party.map(({ id, hp, maxHp, alive }) => `
       <div class="scr-result-hero${alive ? "" : " scr-result-fallen"}">
@@ -1150,13 +1299,15 @@ DWR.Screens = (function () {
         <div><strong>${DWR.CONFIG.heroes[id].name}</strong><span>${alive ? Math.ceil(hp) + " / " + maxHp + " ОЗ" : "Пал в бою"}</span></div>
       </div>`).join("");
     el.innerHTML = `
-      <main class="scr-location scr-results-page">
-        <header class="scr-statusbar"><h2 class="scr-h2">Итоги рейда</h2></header>
+      <main class="scr-location scr-results-page" tabindex="-1" aria-labelledby="scr-results-heading">
+        <header class="scr-statusbar"><h2 class="scr-h2" id="scr-results-heading">Итоги рейда</h2></header>
         <section class="scr-result-art">
           <img src="${DWR.Assets.roomUrl(room)}" alt="">
           <div>
-            <div class="scr-location-meta">${DWR.CONFIG.locations[location].name}</div>
+            ${result?.lichEscape ? "" : `<div class="scr-location-meta">${locations[location].name}${attempts && !result?.treasureOnly ? " · Попытка " + attempts : ""}</div>`}
             <h3 class="scr-results-title scr-results-${reason}">${title}</h3>
+            ${replayThrone ? '<p class="scr-raid-load-status" role="status" hidden></p>' : ""}
+            ${hint ? `<p class="scr-tactic">${hint}</p>` : ""}
           </div>
         </section>
         <footer class="scr-report">
@@ -1172,21 +1323,20 @@ DWR.Screens = (function () {
           <div class="scr-result-roster" aria-label="Состояние отряда">${roster}</div>
           <div class="scr-result-actions">
             ${result ? '<button id="scr-btn-combat-stats" class="btn" aria-haspopup="dialog" aria-controls="scr-combat-stats" aria-expanded="false">Статистика боя</button>' : ""}
+            ${replayThrone ? '<button class="btn" id="scr-btn-throne">В тронный зал</button>' : ""}
             <button id="scr-btn-to-location" class="btn btn-gold">${showNext ? "К следующей локации" : "К подготовке"}</button>
           </div>
         </footer>
       </main>
       ${result ? combatDialog(combatReports) : ""}`;
     if (result) bindCombatStats(el, combatReports);
-    el.querySelector("#scr-btn-to-location").addEventListener("click", () => {
-      if (!showNext) return returnToPreparation();
-      selectedLocation = nextId;
-      DWR.showScreen("location");
-    });
+    if (replayThrone) bindRaidStart(el.querySelector("#scr-btn-throne"), location, false, true);
+    el.querySelector("#scr-btn-to-location").addEventListener("click", returnToPreparation);
   }
 
   // ---------- Публичный API ----------
   return {
+    get selectedLocation() { return campaignLocation(); },
     preloadNextScreen,
     redraw() {
       switch (DWR.currentScreen()) {
@@ -1197,12 +1347,16 @@ DWR.Screens = (function () {
         case "news": return renderNews();
         case "location": return renderLocation();
         case "camp": return renderCamp();
-        case "results": if (!resultsFilled) renderResults(null);
+        case "results": {
+          if (pendingResult === undefined) return;
+          const result = pendingResult;
+          pendingResult = undefined;
+          return result?.lichEnding === "victory" ? renderLichVictory(result) : renderResults(result);
+        }
       }
     },
     showResults(result) {
-      resultsFilled = true;
-      renderResults(result);
+      pendingResult = result;
     }
   };
 })();

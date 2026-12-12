@@ -81,6 +81,7 @@ DWR.Chars = (function () {
   }
 
   function staffPoint(unit, attack = unit.attack) {
+    if (unit.kind === "lichPriest") return DWR.LichCastleMotion?.staffPoint(unit, attack);
     const staff = STAFFS[unit.kind];
     return DWR.ForgeMotion.staffPoint(unit, attack) ??
       (staff ? rigPoint(unit, staff[0], staff[1], attack ? enemyMotion(unit.kind, attack).arm : 0) : null);
@@ -442,6 +443,13 @@ DWR.Chars = (function () {
     const pose = unit.pose || "idle";
     const baseImage = A.img[unit.kind];
     const enemy = DWR.CONFIG.enemies[unit.kind];
+    if (DWR.LichCastleMotion?.has(unit.kind)) {
+      ctx.save();
+      hitFlash(ctx, unit);
+      DWR.LichCastleMotion.draw(ctx, A.img, unit, time);
+      ctx.restore();
+      return;
+    }
     if (enemy?.city) {
       ctx.save();
       hitFlash(ctx, unit);
@@ -463,6 +471,9 @@ DWR.Chars = (function () {
       ctx.save();
       hitFlash(ctx, unit);
       DWR.ForgeMotion.draw(ctx, A.img[kind], { ...unit, kind, ...motion, time });
+      if (unit.kind === "castleLich" && !unit.shatteredAmulet) {
+        DWR.LichRelics.worn(ctx, unit, motion, time);
+      }
       ctx.restore();
       return;
     }

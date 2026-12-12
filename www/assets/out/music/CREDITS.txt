@@ -36,4 +36,12 @@ Call of the Void (Looping) — Music by Mega Pixel Music Lab, CC BY 4.0
 https://opengameart.org/content/call-of-the-void
 https://creativecommons.org/licenses/by/4.0/
 
+The Wraiths of Winter — HitCtrl, CC BY 3.0
+https://opengameart.org/content/fantasy-music-the-wraiths-of-winter
+https://creativecommons.org/licenses/by/3.0/
+Для плавного повтора затухание последнего аккорда совмещено с началом записи.
+
+The Hollow Crown — оригинальная тема Замка Лича, созданная с помощью Codex.
+Все инструменты и голоса синтезированы специально для игры без сторонних записей и сэмплов.
+
 Для игры треки перекодированы в MP3, громкость выровнена, частоты ниже 70 Гц ослаблены.

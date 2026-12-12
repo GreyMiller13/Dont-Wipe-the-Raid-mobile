@@ -22,7 +22,6 @@ DWR.Run = (function () {
   const HEADER_CONTROL_Y = BURGER.y + BURGER.h / 2;
   const MAP_STEP = 30;
   const firstMapX = roomCount => BURGER.x - 32 - (roomCount - 1) * MAP_STEP;
-  const PAUSE_CLOSE = { x: 490, y: 340, w: 300, h: 50 };
   const RETREAT_CONFIRM = {
     yes: { x: 444, y: 368, w: 188, h: 50 },
     no: { x: 648, y: 368, w: 188, h: 50 }
@@ -82,6 +81,12 @@ DWR.Run = (function () {
     dispel: ["Рассеивание", "#a8f2f0", "M3 17 19 3m-4 0h4v4M5 7l2 3m10 4 3 2M8 19l1 2"],
     massHeal: ["Массовое восстановление", "#ffeab3", "M10 4h4v6h6v4h-6v6h-4v-6H4v-4h6z"],
     fireTornado: ["Огненный смерч", "#ffae62", "M3 5c0 5 18 5 18 0M6 11c0 5 12 5 12 0M9 17c0 4 6 4 6 0"],
+    frostBolt: ["Ледяной шар", "#83dfff", null],
+    packCall: ["Призыв стаи", "#f6d697", "M4 20l5-8 3 2 3-2 5 8M7 6l3 2m4 0 3-2m-5-3v4"],
+    yetiRoar: ["Оглушающий рёв", "#deb2f7", "M3 10h4l5-5v14l-5-5H3zm13-2q4 4 0 8m3-11q7 7 0 14"],
+    yetiSlam: ["Удар о землю", "#ffac80", "M4 9l4-6 7 5-4 5zM13 11l7 8-2 2-7-8M3 16l3-1m1 5 2-2"],
+    iceVortex: ["Ледяной вихрь", "#b0c7ff", "M3 5c0 5 18 5 18 0M6 11c0 5 12 5 12 0M9 17c0 4 6 4 6 0"],
+    iceBreath: ["Ледяное дыхание", "#7af5e6", "M20 11l-5 2-4-4-4 1-3-4m15 8-6 2-7-2-3 2m15 0-4 4H9"],
     riftBoulder: ["Бросок валуна", "#e1ccaf", "M3 15l4-8 8-3 6 7-2 8-9 2zM7 7l4 7 8 5m-8-5 10-3"],
     riftPetrify: ["Окаменение", "#e1ccaf", "M3 20V9l7-6 8 2 3 7v8zM10 3l-1 9 5 8m-5-8 9-7"],
     riftBurrow: ["Уход под землю", "#ffb077", "M3 20h18M12 3v12m-5-5 5 5 5-5"],
@@ -109,6 +114,12 @@ DWR.Run = (function () {
   };
   for (const art of Object.values(CAST_ART)) if (art[2]) art[2] = new Path2D(art[2]);
   CAST_ART.swampSmash = ["Сокрушающий удар", ...CAST_ART.smash.slice(1)];
+  CAST_ART.plagueBurst = ["Чумной взрыв", "#bfdd62", CAST_ART.sealDeathBurst[2]];
+  CAST_ART.bansheeScream = ["Крик банши", "#b8e3f0", CAST_ART.howl[2]];
+  CAST_ART.bansheeTeleport = ["Исчезновение", "#c5b7f2", CAST_ART.dispel[2]];
+  CAST_ART.raiseUndead = ["Поднятие нежити", ...CAST_ART.raise.slice(1)];
+  CAST_ART.lifeDrain = ["Похищение жизни", "#d4a0ed", CAST_ART.sealBeam[2]];
+  const CASTLE_FX_DURATION = { plagueAura: 0.26, plagueBurst: 0.65, bansheeScream: 0.7, bansheeTeleport: 0.65, bansheeDrain: 0.45 };
   const brokenShield = new Path2D("M5 5l6-2-1 6 3 2-3 4 2 6c-5-2-8-6-8-10zm9-2 6 2v6c0 4-2 7-5 9l-1-5 3-4-4-3z");
   const STATUS_PATH = {
     orcWarCry: CAST_ART.orcWarCry[2], orcGuard: CAST_ART.orcGuard[2],
@@ -147,9 +158,11 @@ DWR.Run = (function () {
   };
   const FX_SOUNDS = {
     fireImpact: "fireImpact", necroticImpact: "necroticImpact", necroticBeam: "beam", groundSmash: "smash",
-    howl: "howl", freeze: "freeze", thaw: "thaw", summon: "summon", raise: "summon", dispel: "dispel",
+    howl: "howl", bansheeScream: "howl", plagueBurst: "bombImpact",
+    freeze: "freeze", thaw: "thaw", summon: "summon", raise: "summon", dispel: "dispel",
     massHeal: "massHeal", bombImpact: "bombImpact", noiseBombImpact: "noiseBombImpact",
     furnaceInterrupt: "guard", shieldBroken: "armorBreak", sealDeathBurst: "bombImpact",
+    armorShatter: "armorBreak", yetiRoar: "howl", yetiSlam: "smash", frostBoltImpact: "freeze",
     silverSentinelDash: "swing", silverSentinelBeam: "beam", silverSentinelDischarge: "smash", silverSentinelRestore: "thaw"
   };
   const STATUS_SOUNDS = { orcWarCry: "warCry", orcGuard: "guard", kragRage: "armorBreak", sacrifice: "sacrifice" };
@@ -167,23 +180,36 @@ DWR.Run = (function () {
     const location = DWR.CONFIG.locations[id];
     if (treasureOnly) return [location.treasure];
     const seq = location.rooms.slice();
-    if (DWR.State.treasureUnopened(id) || DWR.State.runeManuscriptAvailable(id)) seq.push(location.treasure);
+    if (DWR.State.treasureUnopened(id) || DWR.State.treasureAvailable(id)) seq.push(location.treasure);
     return seq;
   }
 
-  function start(location = "dungeon", treasureOnly = false) {
+  function canReplayThrone(location) {
+    return location === "lichCastle" && DWR.State.data.lichEndings.length > 0;
+  }
+
+  function start(location = "dungeon", treasureOnly = false, throneOnly = false) {
+    if (treasureOnly && !DWR.State.treasureAvailable(location)) return false;
+    if (throneOnly && (treasureOnly || !canReplayThrone(location))) return false;
     const sim = DWR.Sim.createRun();
+    if (location === "lichCastle") {
+      sim.lichFinal = {
+        // route: DWR.State.lichEndingRoute(),
+        planSeen: DWR.State.data.lichBattlePlanSeen
+      };
+    }
     const tempPanel = DWR.State.data.panel.map(id => id === "potion" && sim.potionsLeft === 0 ? null : id);
-    const seq = roomSeq(location, treasureOnly);
-    const maxSpeed = !treasureOnly && DWR.State.locationCleared(location) ? 1 + sim.stats.battleSpeed : 1;
+    const seq = throneOnly ? [DWR.CONFIG.locations[location].rooms.at(-1)] : roomSeq(location, treasureOnly);
+    const bossSeen = DWR.State.locationCleared(location) || DWR.State.data.raidStats.locations[location]?.bossReached > 0;
+    const maxSpeed = !treasureOnly && bossSeen ? 1 + sim.stats.battleSpeed : 1;
     R = {
       sim,
-      location, treasureOnly, seq, roomIdx: 0,
+      location, treasureOnly, throneOnly, seq, roomIdx: 0,
       battleSpeed: 1, maxSpeed,
       phase: "fadein", phaseT: 0,          // fadein | room | fadeout | wipeDelay
       nextRoomReady: false,
       items: [], floaters: [], auras: [], explosions: [], beams: [], meleeImpacts: [], deaths: new Map(), landingLoot: new Set(),
-      runCoins: 0, runRunes: 0, baseEnemyLoot: 0, coinBonusCarry: 0, tempPanel,
+      runCoins: 0, runRunes: 0, chestCoins: 0, baseEnemyLoot: 0, coinBonusCarry: 0, tempPanel,
       chestOpened: false, chestRect: { x: 532, y: FLOOR - 132, w: 170, h: 132 },
       menu: null,                           // null | pause | retreat
       aim: null,                            // press задан, пока ЛКМ удерживается на пути от слота или зелья
@@ -191,6 +217,7 @@ DWR.Run = (function () {
     };
     DWR.State.beginRaid(location, treasureOnly);
     loadRoom(0);
+    return true;
   }
 
   function curRoom() { return DWR.CONFIG.rooms[R.seq[R.roomIdx]]; }
@@ -210,7 +237,8 @@ DWR.Run = (function () {
   function deathProgress(unit) {
     const since = R.deaths.get(unit);
     const duration = unit.def?.death?.duration ?? unit.def?.fall?.duration ??
-      ({ ranger: 0.55, priest: 0.8, warrior: 0.59 }[unit.id] ?? 0.43);
+      (DWR.FrostPassSprites?.has(unit.kind) ? DWR.FrostPassSprites.deathDuration(unit)
+        : ({ ranger: 0.55, priest: 0.8, warrior: 0.59 }[unit.id] ?? 0.43));
     return since === undefined ? 1 : Math.min(1, (R.time - since) / duration);
   }
 
@@ -220,6 +248,7 @@ DWR.Run = (function () {
 
   const keepsCorpse = unit => !unit.alive && !unit.despawned && (unit.def?.city ||
     unit.kind === "swampKnight" || unit.kind === "swampVampire" ||
+    DWR.FrostPassSprites?.has(unit.kind) || DWR.LichCastleMotion.has(unit.kind) ||
     unit.def?.fall && DWR.AncientMagicMotion.has(unit.kind));
   const hasSwampFall = unit => !unit.alive && !unit.despawned && unit.def?.motion?.[0]?.startsWith("swamp") && !unit.boss;
   function hasFinishingDeath() {
@@ -264,7 +293,7 @@ DWR.Run = (function () {
   }
 
   function canRetreat() {
-    return !curRoom().chest && !DWR.State.data.raidStats.active?.bossDefeated && canAdvance();
+    return curRoom().enemies.length > 0 && !DWR.State.data.raidStats.active?.bossDefeated && canAdvance();
   }
 
   function retreatTargetAt(x, y) {
@@ -296,12 +325,13 @@ DWR.Run = (function () {
   function recordEncounters() {
     const enemies = R.sim.enemies;
     if (enemies.length === R.encounteredCount) return;
-    DWR.State.recordEncounters(R.location, enemies.slice(R.encounteredCount).map(enemy => enemy.kind));
+    DWR.State.recordEncounters(R.location, enemies.slice(R.encounteredCount)
+      .filter(enemy => enemy.kind !== "lichAmulet").map(enemy => enemy.kind));
     R.encounteredCount = enemies.length;
   }
 
   // --- Завершение забега ---
-  function finalize(reason) {
+  function finalize(reason, lichOutcome) {
     let victoryTrophies = 0;
     if (reason === "win" && !R.treasureOnly) {
       const rates = DWR.CONFIG.loot.victoryTrophyRates;
@@ -309,10 +339,14 @@ DWR.Run = (function () {
       victoryTrophies = Math.round(R.baseEnemyLoot * (rates[rank] ?? 0) / 100);
       R.runCoins += R.sim.stats.raidVictoryCoins + victoryTrophies;
     }
-    DWR.State.finishRaid(reason === "explored" ? null : reason, R.runCoins);
-    const currentCleared = curRoom().chest ? R.chestOpened : !DWR.Sim.inBattle(R.sim) && !hasEscapingBoss();
-    DWR.showResults({
+    if (lichOutcome) DWR.State.finishLichRaid(lichOutcome, R.runCoins);
+    else DWR.State.finishRaid(reason === "explored" ? null : reason, R.runCoins - R.chestCoins);
+    const lichEscape = lichOutcome === "unknown";
+    const currentCleared = !lichEscape && (curRoom().chest ? R.chestOpened : !DWR.Sim.inBattle(R.sim) && !hasEscapingBoss());
+    const result = {
       reason, coins: R.runCoins, runes: R.runRunes, victoryTrophies,
+      lichEnding: lichOutcome === "victory" ? lichOutcome : undefined,
+      lichEscape,
       roomsCleared: R.roomIdx + Number(currentCleared), roomsTotal: R.seq.length,
       roomId: curRoom().id, location: R.location, treasureOnly: R.treasureOnly,
       combatReports: R.sim.combatReports,
@@ -320,12 +354,25 @@ DWR.Run = (function () {
         const { hp, maxHp, alive } = R.sim.heroes[id];
         return { id, hp, maxHp, alive };
       })
-    });
+    };
+    if (lichOutcome === "victory") {
+      R.endingResult = result;
+      R.phase = "epilogue";
+      R.phaseT = 0;
+      cancelAim(DWR.Input.x, DWR.Input.y);
+      return;
+    }
+    showRaidResult(result);
+  }
+
+  function showRaidResult(result) {
     R = null;
+    DWR.showResults(result);
   }
 
   // --- Дроп лута за убийство ---
   function dropLoot(e) {
+    if (e.noLoot || e.kind === "whiteWolfAdd") return;
     const loot = DWR.CONFIG.loot, stats = R.sim.stats;
     const local = locationLoot();
     const piles = e.boss ? 8 : 4;
@@ -373,11 +420,18 @@ DWR.Run = (function () {
     for (const a of R.auras) a.t -= dt;
     R.auras = R.auras.filter(a => a.t > 0);
 
+    if (R.phase === "epilogue") {
+      R.phaseT += dt;
+      if (R.phaseT >= 2.4) showRaidResult(R.endingResult);
+      return;
+    }
+
     // падение лута
     for (const it of R.items) {
       if (it.grounded) continue;
       it.vy += 900 * dt;
-      it.x += it.vx * dt; it.y += it.vy * dt;
+      it.x = Math.max(26, Math.min(CV().w - 26, it.x + it.vx * dt));
+      it.y += it.vy * dt;
       const art = LOOT_ART[it.type];
       const groundY = lootFloorY(art) - (art.height ?? art.size) / 2;
       if (it.y >= groundY) { it.y = groundY; it.grounded = true; it.vx = 0; it.vy = 0; }
@@ -427,7 +481,14 @@ DWR.Run = (function () {
     }
     const wasInBattle = DWR.Sim.inBattle(sim);
     DWR.Sim.tick(sim, dt);
-    if (sim.over === "wipe") DWR.State.markRaidWipe();
+    // После зачистки зала босса огонь и яды не должны добивать отряд в сокровищнице.
+    if (wasInBattle && curRoom().boss && !DWR.Sim.inBattle(sim)) {
+      for (const hero of Object.values(sim.heroes)) {
+        for (const key of hero.effects.keys()) {
+          if (key !== "frozen" && DWR.CONFIG.effects[key]?.tickSec) hero.effects.delete(key);
+        }
+      }
+    }
     recordEncounters();
     if (wasInBattle && !sim.over && !curRoom().boss && !DWR.Sim.inBattle(sim) && sim.stats.roomCoins > 0) {
       R.runCoins += sim.stats.roomCoins;
@@ -438,6 +499,13 @@ DWR.Run = (function () {
 
     // события симуляции → дроп и визуал
     for (const ev of sim.events) {
+      if (ev.type === "lichFinale") {
+        const victory = ev.outcome === "victory"; // || ev.outcome === "priestess"
+        DWR.Audio.play(victory ? "down" : "castLight", ev.unit.x);
+        sim.events.length = 0;
+        finalize(victory ? "win" : "story", ev.outcome);
+        return;
+      }
       if (ev.type === "kill") {
         const { unit } = ev;
         R.deaths.set(unit, R.time);
@@ -460,11 +528,13 @@ DWR.Run = (function () {
         floater(ev.unit.x, FLOOR - ev.unit.h - 8, "Лич скрылся", ev.unit.def.escape.tint);
       }
       if (ev.type === "heroDead") {
+        R.firstFallen ??= ev.hero.id;
         R.deaths.set(ev.hero, R.time);
         DWR.Audio.play("down", ev.hero.x);
         floater(ev.hero.x, FLOOR - 230, "Герой пал", "#d06a5a");
       }
     }
+    if (sim.over === "wipe") DWR.State.markRaidWipe(R.firstFallen);
     sim.events.length = 0;
     for (const unit of R.landingLoot) {
       const land = (unit.def.death ?? unit.def.fall)?.land;
@@ -483,12 +553,30 @@ DWR.Run = (function () {
       if (cue) DWR.Audio.play(cue, f.x ?? f.unit?.x ?? f.caster?.x);
       if (f.type === "sound") continue;
       const ancientEffect = DWR.AncientMagicMotion.effectFromEvent(f, FLOOR);
-      if (ancientEffect) {
+      if (CASTLE_FX_DURATION[f.type]) {
+        const duration = CASTLE_FX_DURATION[f.type];
+        // Отсчитываем оседание тела зомби от фактического взрыва, после завершения подготовки.
+        if (f.type === "plagueBurst") R.deaths.set(f.caster, R.time);
+        R.auras.push({ ...f, castleFx: true, duration, t: duration });
+      } else if (ancientEffect) {
         R.auras.push(ancientEffect);
+      }
+      else if (f.type === "armorShatter" || f.type === "yetiRoar" || f.type === "yetiSlam" || f.type === "frostBoltImpact" ||
+          f.type === "tornadoHit" && f.kind === "iceVortex") {
+        const duration = f.type === "armorShatter" ? 0.9 : 0.62;
+        const caster = f.unit ?? f.caster;
+        const key = f.type === "frostBoltImpact" ? "frostBolt" : f.kind ?? f.type;
+        const color = f.type === "armorShatter" ? "#ffe2a9" : CAST_ART[key][1];
+        R.auras.push({ ...f, frostPassFx: true, color, duration, t: duration });
+        if (f.type === "armorShatter" && caster) floater(caster.x, FLOOR - caster.h * 0.63, "Броня разбита", color);
       }
       else if (f.type === "sentinelArmorBroken") floater(f.x, FLOOR - f.caster.h * 0.65, "Броня пробита", "#a8dfff");
       else if (f.type === "fireImpact") R.explosions.push({ x: f.x, y: FLOOR + f.y, t: 0 });
-      else if (f.type === "meleeImpact") R.meleeImpacts.push({ ...f, t: 0, art: MELEE_ART[f.blocked ? "guard" : f.kind] });
+      else if (f.type === "meleeImpact") {
+        // Волна йети использует анимацию тяжёлого удара, включая кольцо на земле.
+        const kind = f.kind === "yetiSlam" ? "smash" : f.kind;
+        R.meleeImpacts.push({ ...f, kind, t: 0, art: f.blocked ? MELEE_ART.guard : MELEE_ART[kind] ?? MELEE_ART.enemy });
+      }
       else if (f.type === "necroticImpact") {
         R.auras.push({ x: f.x, y: FLOOR + f.y, t: 0.35, necrotic: true, color: CAST_ART[f.kind]?.[1] });
       }
@@ -511,12 +599,13 @@ DWR.Run = (function () {
         for (const unit of f.minions) {
           if (unit.flanking) floater(unit.x, FLOOR - unit.h - 16, "В тылу", "#e6ceff");
         }
-        const summonArt = CAST_ART[f.caster.def.swamp ? "swampSummon" : "summon"];
+        const summonArt = CAST_ART[f.caster.kind === "whiteWolf" ? "packCall" : f.caster.def.swamp ? "swampSummon" : "summon"];
         floater(f.caster.x, FLOOR - f.caster.h + 18, summonArt[0], summonArt[1]);
       }
       else if (f.type === "raise") {
         R.deaths.delete(f.corpse);
-        floater(f.unit.x, FLOOR - f.unit.h - 16, f.unit.flanking ? "Поднят в тылу" : "Скелет поднят", "#c8a4ff");
+        const label = f.unit.kind.startsWith("skeleton") ? (f.unit.flanking ? "Поднят в тылу" : "Скелет поднят") : "Нежить поднята";
+        floater(f.unit.x, FLOOR - f.unit.h - 16, label, "#c8a4ff");
       }
       else if (f.type === "furnaceInterrupt") floater(f.unit.x, FLOOR - f.unit.h * 0.42, "Выброс прерван", "#ffd092");
       else if (f.type === "shieldBroken") floater(f.unit.x, FLOOR - f.unit.h * 0.65, "Заслон разбит", "#a8cce7");
@@ -548,11 +637,11 @@ DWR.Run = (function () {
         R.auras.push({ ...f, spellEffect: f.type, duration, t: duration });
       }
       else if (f.type === "hurt") {
-        R.flash.set(f.unit, 0.18);
+        if (f.kind !== "frostPassCold") R.flash.set(f.unit, 0.18);
         const effect = DWR.CONFIG.effects[f.kind === "frost" ? "frozen" : f.kind];
         const amount = Number.isInteger(f.amount) ? f.amount : f.amount.toLocaleString("ru-RU", { maximumFractionDigits: 2 });
         floater(f.unit.x, FLOOR - f.unit.h - 8 - DWR.Sim.airLift(f.unit), (f.critical ? "Крит " : "") + "−" + amount,
-          effect?.color ?? (f.kind === "armor" ? "#a8cce7" : f.critical ? "#ffd092" : "#e88"));
+          effect?.color ?? (f.kind === "frostPassCold" ? "#9bd8f8" : f.kind === "armor" ? "#a8cce7" : f.critical ? "#ffd092" : "#e88"));
       }
       else if (f.type === "heal") {
         R.auras.push({ unit: f.unit, t: 0.9, potion: f.potion });
@@ -605,11 +694,19 @@ DWR.Run = (function () {
 
   function collectHoveredLoot() {
     const p = !R.aim && worldPoint(DWR.Input.x, DWR.Input.y);
-    const coin = p && R.items.find(it => it.type === "coin" && it.grounded && nearLoot(p, it));
-    const item = !coin && p && R.items.find(it => it.type === "potion" && it.grounded && nearLoot(p, it));
+    // Быстрое движение мыши через кучку тоже должно подбирать всю сумму в радиусе.
+    const coins = p && R.items.filter(it => it.type === "coin" && it.grounded && nearLoot(p, it));
+    const item = !coins?.length && p && R.items.find(it => it.type === "potion" && it.grounded && nearLoot(p, it));
     if (!item) {
       R.potionHover = null;
-      if (coin) pickUp(coin);
+      if (coins?.length) {
+        const [first, ...rest] = coins;
+        for (const coin of rest) {
+          first.value += coin.value;
+          R.items.splice(R.items.indexOf(coin), 1);
+        }
+        pickUp(first);
+      }
       return;
     }
     // При заполненной панели зелье можно перетащить с пола прямо на героя.
@@ -675,13 +772,18 @@ DWR.Run = (function () {
     }
     if (!p) return null;
     const warriorSkill = R.aim?.id === "powerStrike";
-    const allowed = enemy => !warriorSkill || DWR.Sim.canWarriorTarget(R.sim, enemy);
+    const allowed = enemy => !enemy.amuletWindow && (!warriorSkill || DWR.Sim.canWarriorTarget(R.sim, enemy)) &&
+      (enemy.kind !== "lichAmulet" || R.aim?.id === "fireball" || R.aim?.id === "preciseShot");
     const underCursor = e => DWR.Sim.targetable(e) && isUnitTarget(p, e) && allowed(e);
-    let target = R.sim.enemies.find(underCursor);
+    // Скелеты перед обелиском перекрывают его центр. Нижняя часть остаётся для выбора скелетов.
+    const obelisk = R.sim.enemies.find(e => e.kind === "castleObelisk" && underCursor(e) && p.y < FLOOR - e.h * 0.42);
+    if (obelisk) return obelisk;
+    let target = R.sim.enemies.find(e => e.kind === "lichAmulet" && underCursor(e)) ?? R.sim.enemies.find(underCursor);
     if (target?.def.dragon) {
       // Летящего перед боссом дракончика можно выбрать поверх его широкой области.
       target = R.sim.enemies.find(e => !e.def.dragon && underCursor(e)) ?? target;
-    } else if (target && DWR.AncientMagicMotion.has(target.kind)) {
+    } else if (target && target.kind !== "lichAmulet" && (R.location === "lichCastle" ||
+        DWR.AncientMagicMotion.has(target.kind) || DWR.FrostPassSprites?.has(target.kind))) {
       // При перекрытии фигур выбираем ту, которую сцена рисует поверх остальных.
       for (const e of R.sim.enemies) {
         if (underCursor(e) && DWR.Sim.bypassFloorOffset(e) >= DWR.Sim.bypassFloorOffset(target)) target = e;
@@ -694,12 +796,21 @@ DWR.Run = (function () {
   }
 
   function isUnitTarget(p, unit) {
+    if (unit.kind === "lichAmulet") {
+      const center = DWR.Sim.amuletCenter(unit);
+      return Math.hypot((p.x - center.x) / (unit.h * 0.52), (p.y - FLOOR - center.y) / (unit.h * 0.62)) <= 1;
+    }
     const ground = FLOOR + DWR.Sim.bypassFloorOffset(unit) - DWR.Sim.spikeElevation(unit).lift - DWR.Sim.airLift(unit);
+    if (DWR.FrostPassSprites?.has(unit.kind)) {
+      const { left, right, top, bottom } = DWR.FrostPassSprites.targetBounds(unit);
+      return p.x > left && p.x < right && p.y > ground + top && p.y < ground + bottom;
+    }
     if (unit.def?.dragon) {
       return p.x > unit.x - unit.h * 0.63 && p.x < unit.x + unit.h * 1.22 &&
         p.y > ground - unit.h - 10 && p.y < ground + 10;
     }
-    const halfWidth = DWR.AncientMagicMotion.has(unit.kind) ? DWR.AncientMagicMotion.targetHalfWidth(unit)
+    const halfWidth = DWR.LichCastleMotion.has(unit.kind) ? DWR.LichCastleMotion.targetHalfWidth(unit)
+      : DWR.AncientMagicMotion.has(unit.kind) ? DWR.AncientMagicMotion.targetHalfWidth(unit)
       : unit.def?.rift || unit.def?.city ? Math.max(55, unit.h * 0.37) : 55;
     const height = unit.effects.has("riftStone") ? unit.h * 0.72 : unit.h;
     return Math.abs(p.x - unit.x) < halfWidth && p.y > ground - height - 10 && p.y < ground + 10;
@@ -707,11 +818,9 @@ DWR.Run = (function () {
 
   function onClick(x, y, isTouch = false) {
     if (!R || R.phase !== "room") return;
-    if (R.menu) { menuClick(x, y); return; }
+    if (R.menu) { menuClick(x - extraWidth / 2, y); return; }
     if (inRect(x, y, BURGER)) {
-      R.menu = "pause";
-      cancelAim(x, y);
-      DWR.Audio.play("ui");
+      togglePause(x, y);
       return;
     }
     if (retreatTargetAt(x, y) && openRetreat(x, y)) return;
@@ -720,6 +829,9 @@ DWR.Run = (function () {
       if (speed <= R.maxSpeed && R.battleSpeed !== speed) {
         R.battleSpeed = speed;
         DWR.Audio.play("ui");
+      } else if (speed > R.maxSpeed) {
+        toast(speed > 1 + R.sim.stats.battleSpeed ? "Изучите «Скорость боя» в ветке «Рейд»"
+          : "Ускорение откроется в новом рейде после встречи с боссом");
       }
       return;
     }
@@ -728,6 +840,7 @@ DWR.Run = (function () {
       cancelAim(x, y);
       const id = R.tempPanel[i];
       if (DWR.CONFIG.skills[id]?.type === "instant") useInstantSkill(id);
+      else if (DWR.CONFIG.skills[id]?.type === "auto") toggleAuto(id);
       return;
     }
     if (R.aim) {
@@ -735,13 +848,7 @@ DWR.Run = (function () {
       if (target) finishAim(x, y, target);
       return;
     }
-    if (canAdvance() && nextTargetAt(x, y)) {
-      if (isTouch && !reducedMotion.matches) {
-        const positions = R.sim.heroOrder.map(id => R.sim.heroes[id].x);
-        R.march = { gathered: false, positions };
-      } else goNextRoom();
-      return;
-    }
+    if (nextTargetAt(x, y) && advance(isTouch)) return;
     const p = worldPoint(x, y);
     if (p && curRoom().chest && !R.chestOpened && inRect(p.x, p.y, R.chestRect)) { openChest(); return; }
     const item = p && R.items.find(it => isStoryLoot(it) && it.grounded && nearLoot(p, it));
@@ -768,10 +875,17 @@ DWR.Run = (function () {
   function aimFromSlot(slot, x, y, press = null) {
     const id = R.tempPanel[slot];
     const skill = DWR.CONFIG.skills[id];
-    if (!skill || !["targeted", "ally", "ground", "potion"].includes(skill.type) ||
-        (skill.manualWhileAuto === false && R.sim.autoSkills.has(id)) ||
-        (skill.stock && !DWR.Sim.canThrowBomb(R.sim, id)) ||
-        (id === "potion" && R.sim.potionsLeft === 0)) return false;
+    if (!skill || !["targeted", "ally", "ground", "potion"].includes(skill.type)) return false;
+    if (skill.manualWhileAuto === false && R.sim.autoSkills.has(id)) {
+      toast(DWR.PLATFORM.touch ? "Чтобы отключить авто, удерживайте навык" : "Для ручного применения отключите авто правой кнопкой мыши");
+      return false;
+    }
+    if (id === "potion" && !R.sim.potionsLeft) { toast("Зелья закончились"); return false; }
+    if (skill.stock && !DWR.Sim.canThrowBomb(R.sim, id)) {
+      const charges = id === "noiseBomb" ? R.sim.noiseBombsLeft : R.sim.bombsLeft;
+      toast(!charges ? "Бомбы этого типа закончились" : R.sim.heroes.ranger.alive ? "Лучник не может бросить бомбу" : "Лучник пал");
+      return false;
+    }
     R.aim = { kind: skill.type, id, slot, press };
     R.hoverTarget = R.potionHover = null;
     updateCursor(x, y);
@@ -781,6 +895,11 @@ DWR.Run = (function () {
   function onSkillKey(slot, x, y) {
     if (!R || R.phase !== "room" || R.menu || R.aim?.press) return false;
     const id = R.tempPanel[slot];
+    if (DWR.CONFIG.skills[id]?.type === "auto") {
+      cancelAim(x, y);
+      toggleAuto(id);
+      return true;
+    }
     if (DWR.CONFIG.skills[id]?.type !== "instant") return aimFromSlot(slot, x, y);
     cancelAim(x, y);
     useInstantSkill(id);
@@ -921,11 +1040,18 @@ DWR.Run = (function () {
   function goNextRoom() {
     R.sim.attacks.length = 0;
     DWR.Audio.play("door");
-    // перед уходом: неподнятое остаётся лежать (пропадёт с комнатой)
+    // Учитываем забытые монеты только после загрузки следующей комнаты.
+    // Повторная попытка при ошибке сети не должна засчитывать их дважды.
+    const collect = () => {
+      if (R !== raid) return;
+      const missed = raid.items.filter(it => it.type === "coin").reduce((sum, item) => sum + item.value, 0);
+      raid.runCoins += raid.sim.stats.autoCoins ? missed : Math.floor(missed * 0.8);
+      raid.nextRoomReady = true;
+    };
     R.phase = "fadeout"; R.phaseT = 0;
     const raid = R, next = raid.seq[raid.roomIdx + 1];
     if (next !== undefined) {
-      DWR.Assets.preloadRoom(next).then(() => { raid.nextRoomReady = true; }, () => {
+      DWR.Assets.preloadRoom(next).then(collect, () => {
         if (R !== raid) return;
         R.phase = "room";
         // Если отряд уже прошёл за край, вернём его к началу проходки.
@@ -942,35 +1068,51 @@ DWR.Run = (function () {
         toast("Комната не загрузилась. Нажмите «В бой» ещё раз");
         updateCursor(DWR.Input.x, DWR.Input.y);
       });
-    }
+    } else collect();
     updateCursor(DWR.Input.x, DWR.Input.y);
+  }
+
+  function advance(isTouch = false) {
+    if (!R || R.menu || R.aim || !canAdvance()) return false;
+    if (isTouch && !reducedMotion.matches) {
+      const positions = R.sim.heroOrder.map(id => R.sim.heroes[id].x);
+      R.march = { gathered: false, positions };
+    } else goNextRoom();
+    return true;
   }
   function openChest() {
     if (chestLocked()) { toast("Сундук откроется после победы над боссом"); return; }
     if (R.chestOpened) return;
     const S = DWR.State;
     const manuscript = S.runeManuscriptAvailable(R.location);
-    const firstOpening = S.openTreasure(R.location);
-    if (!firstOpening && !manuscript) return;
+    // Если вкладку закрыли сразу после бегства Лича, дневник можно забрать из сокровищницы.
+    const diary = S.lichDiaryAvailable(R.location);
+    const coins = locationLoot()?.chest ?? DWR.CONFIG.loot.coinPerChest;
+    const firstOpening = S.openTreasure(R.location, coins);
+    if (!firstOpening && !manuscript && !diary) return;
     R.chestOpened = true;
     const x = R.chestRect.x + R.chestRect.w / 2;
     DWR.Audio.play("chest", x);
-    if (manuscript) {
-      R.items.push({ type: "rune-manuscript", x, y: R.chestRect.y + 44, vx: 260, vy: -235, grounded: false });
+    if (manuscript || diary) {
+      R.items.push({ type: diary ? "lich-book" : "rune-manuscript", x, y: R.chestRect.y + 44, vx: 260, vy: -235, grounded: false });
     }
     if (!firstOpening) return;
     R.runRunes++;
     R.runeDrop = { x, y: R.chestRect.y + 29, since: R.time };
     floater(x, R.chestRect.y - 4, "+1 руна навыка", "#ddd3ff");
-    const coins = locationLoot()?.chest ?? DWR.CONFIG.loot.coinPerChest;
-    for (let left = coins; left > 0; left -= 6) spawnItem("coin", x, Math.min(6, left));
+    R.chestCoins = coins;
+    R.runCoins += coins;
+    floater(x, R.chestRect.y + 38, "+" + coins + " монет", "#ffd07b");
   }
   function skillNotice(id) {
     const status = DWR.Sim.skillStatus(R.sim, id);
-    toast(status.frozen ? "Герой заморожен" : status.stunned ? "Герой оглушён"
+    const skill = DWR.CONFIG.skills[id], hero = R.sim.heroes[skill.owner];
+    toast(!hero.alive ? "Герой пал" : status.frozen ? "Герой заморожен" : status.stunned ? "Герой оглушён"
       : status.impaled ? "Герой на земляном колу"
-      : status.volley ? "Лучник завершает выстрел" : status.casting ? "Жрица уже произносит заклинание"
-      : status.left > 0 ? "Навык перезаряжается" : "Навык недоступен");
+      : status.volley ? "Лучник завершает выстрел" : status.casting ? "Герой завершает действие"
+      : status.left > 0 ? "Перезарядка · " + Math.ceil(status.left) + " с"
+      : hero[skill.res] < status.cost ? PARTY[skill.owner][0] + " · нужно " + status.cost + ", есть " + Math.floor(hero[skill.res])
+      : id === "taunt" ? "Нет новых целей для провокации" : "Навык недоступен");
   }
 
   function openRetreat(x, y) {
@@ -981,12 +1123,33 @@ DWR.Run = (function () {
     return true;
   }
 
-  function menuClick(x, y) {
-    if (R.menu === "retreat" && inRect(x, y, RETREAT_CONFIRM.yes)) {
-      finalize("retreat");
-    } else if (inRect(x, y, R.menu === "retreat" ? RETREAT_CONFIRM.no : PAUSE_CLOSE)) {
-      R.menu = null;
+  function togglePause(x, y, sound = true) {
+    if (!R || R.phase !== "room" || R.sim.over) return false;
+    R.menu = R.menu ? null : "pause";
+    cancelAim(x, y);
+    updateCursor(x, y);
+    if (R.menu === "pause") {
+      R.pauseDialog = DWR.PauseTips.create(R, {
+        resume: () => togglePause(DWR.Input.x, DWR.Input.y, false),
+        canAdvance: canAdvance(),
+        canRetreat: canRetreat(),
+        canInterrupt: canInterruptWithBomb(R.sim)
+      });
+      document.getElementById("stage").append(R.pauseDialog);
+      R.pauseDialog.showModal();
+    } else if (R.pauseDialog) {
+      R.pauseDialog.close();
+      R.pauseDialog.remove();
+      R.pauseDialog = null;
     }
+    if (sound) DWR.Audio.play("ui");
+    return true;
+  }
+
+  function menuClick(x, y) {
+    if (R.menu !== "retreat") return;
+    if (inRect(x, y, RETREAT_CONFIRM.yes)) finalize("retreat");
+    else if (inRect(x, y, RETREAT_CONFIRM.no)) togglePause(x, y);
   }
   function toast(text) { R.notice = { text, until: R.time + 1.5 }; }
   const inRect = (x, y, r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
@@ -1005,6 +1168,9 @@ DWR.Run = (function () {
     ctx.translate(BOARD.x + extraWidth / 2, BOARD.y);
     ctx.scale(BOARD.scale, BOARD.scale);
     drawRoom(ctx);
+    if (R.location === "lichCastle") DWR.LichCastleLight.draw(ctx, curRoom(), R.time, reducedMotion.matches);
+    const cold = curRoom().coldDps && R.phase === "room" && DWR.Sim.inBattle(R.sim) && !R.sim.over ? curRoom().coldDps : 0;
+    if (cold > 0) DWR.FrostPassMotion.drawCold(ctx, cold, CV().w, CV().h, R.time, reducedMotion.matches);
     // Бой и ввод используют одну систему координат, фон остаётся привязан к рамке комнаты.
     ctx.save();
     ctx.translate(0, roomFloorOffset());
@@ -1020,16 +1186,39 @@ DWR.Run = (function () {
     drawUnits(ctx);
     for (const enemy of R.sim.enemies) {
       if (enemy.def.dragon) DWR.CityMotion.drawDragonFire(ctx, DWR.Assets.img, enemy, FLOOR);
+      if (enemy.alive && enemy.attack?.frostMove === "iceBreath" && enemy.attack.hit) {
+        DWR.FrostPassMotion.drawBreath(ctx, enemy.attack, FLOOR, R.time, reducedMotion.matches);
+      }
       if (enemy.kind === "silverSentinel") {
         const floor = FLOOR + DWR.Sim.bypassFloorOffset(enemy) - DWR.Sim.airLift(enemy);
         DWR.AncientMagicMotion.drawSilverAttackFx(ctx, DWR.Assets.img, enemy, floor, CV().w);
       }
     }
-    for (const tornado of R.sim.tornadoes) drawFireTornado(ctx, tornado);
+    for (const tornado of R.sim.tornadoes) {
+      if (tornado.kind === "iceVortex") DWR.FrostPassMotion.drawVortex(ctx, tornado, FLOOR, CV().w, R.time, reducedMotion.matches);
+      else drawFireTornado(ctx, tornado);
+    }
     drawCastBars(ctx);
     drawLoot(ctx);
     drawFx(ctx);
+    /* Проклятие ужаса: эффект при отступлении по сюжету.
+    if (R.endingResult?.lichEnding === "fear") {
+      const progress = Math.min(1, R.phaseT / 1.15);
+      if (!reducedMotion.matches && progress < 1) {
+        const x = CV().w * (0.8 - progress);
+        const veil = ctx.createLinearGradient(x - 65, 0, x + 140, 0);
+        veil.addColorStop(0, "#43264400"); veil.addColorStop(0.42, "#9976a669"); veil.addColorStop(1, "#43264400");
+        ctx.fillStyle = veil; ctx.fillRect(x - 65, 0, 205, FLOOR + 12);
+      }
+      text(ctx, "Проклятие ужаса", CV().w / 2, 60, "700 26px", "#f0d7ff", "center");
+    }
+    */
     ctx.restore();
+    if (cold > 0) {
+      box(ctx, 22, 18, 163, 28, "#102630dc", "#81c4e6", 6);
+      drawSnowflake(ctx, 37, 32, 7, "#b9ecff", 1.4);
+      text(ctx, `Стужа −${cold.toLocaleString("ru-RU")} ОЗ/с`, 53, 37, "600 13px", "#e1f7ff");
+    }
     drawFade(ctx);
     ctx.restore();
 
@@ -1050,8 +1239,12 @@ DWR.Run = (function () {
       const battle = DWR.Sim.inBattle(R.sim);
       const warrior = R.sim.heroes.warrior;
       const storyLoot = R.items.find(isStoryLoot);
+      const finalBoss = curRoom().enemies.includes("castleLich") && R.sim.enemies.find(e => e.kind === "castleLich");
       const status = waitingForRoom() ? "Загрузка комнаты…"
         : R.phase === "fadeout" || R.march ? "Переход между комнатами"
+        // : R.phase === "epilogue" ? (finalBoss.fearCast ? "Проклятие ужаса" : "Лич рассыпается в прах")
+        : R.phase === "epilogue" ? "Лич рассыпается в прах"
+        : finalBoss?.amuletWindow > 0 ? "Лич неуязвим · цельтесь в грудь дальним навыком"
         : hasEscapingBoss() ? "Лич открывает портал"
         : R.sim.fusion?.delay > 0 || R.sim.enemies.some(enemy => enemy.rift?.motion?.name === "merge") ? "Слияние стихий"
         : !battle && hasFrozenHero() ? "Герой оттаивает"
@@ -1060,13 +1253,47 @@ DWR.Run = (function () {
         : !battle && hasFallingBoss() ? "Босс повержен"
         : !battle && hasFinishingDeath() ? "Завершение боя"
         : !battle && warrior.alive && warrior.returnToFormation ? "Отряд перестраивается"
+        : !battle && R.sim.tornadoes.some(tornado => tornado.kind === "iceVortex") ? "Ледяной вихрь ещё действует"
         : R.sim.tornadoes.some(tornado => !tornado.caster.id) && !battle ? "Огненный вихрь ещё действует"
+        : R.sim.enemies.some(e => e.alive && e.kind === "castleObelisk") ? "Бейте обелиск навыками или уничтожайте стражу"
         : storyLoot ? LOOT_ART[storyLoot.type].prompt
-        : curRoom().chest ? (chestLocked() ? "Сундук заперт" : "Откройте сундук") : "Бой в комнате";
-      text(ctx, status, width - 59, 593, "14px", "#b0aaba", "right");
+        : curRoom().chest ? (chestLocked() ? "Сундук заперт" : "Откройте сундук") : battle ? combatHint() : "Бой завершён";
+      if (!R.aim && !R.tempPanel[DWR.Panel.slotAt(R, DWR.Input.x, DWR.Input.y)]) {
+        text(ctx, status, width - 59, 593, "14px", "#c5bfce", "right");
+      }
     }
     drawAimHint(ctx);
     drawMenu(ctx);
+  }
+
+  const interruptHints = new Set(["howl", "bloodlust", "dragonBreath", "swampVolley", "riftSpike", "silverSentinelBeam",
+    "yetiSlam", "iceBreath", "iceVortex", "bansheeScream", "lifeDrain"]);
+  function canInterruptWithBomb(sim) {
+    return DWR.Sim.canThrowBomb(sim, "noiseBomb") && !sim.bombThrows.length &&
+      sim.enemies.some(e => e.alive && e.attack && !e.attack.hit && !e.def.interruptImmune && !e.effects.has("riftStone") &&
+        e.attack.windup - e.attack.t > DWR.CONFIG.skills.noiseBomb.flight &&
+        interruptHints.has(DWR.Sim.specialAttackKey(e)));
+  }
+  function combatHint() {
+    const sim = R.sim;
+    const key = id => {
+      const slot = R.tempPanel.indexOf(id);
+      if (slot < 0) return null;
+      return DWR.PLATFORM.touch ? "«" + DWR.Panel.skillLabel(id) + "»" : DWR.State.data.settings.skillHotkeys[slot]?.label;
+    };
+    if (sim.enemies.some(e => e.alive && e.furnaceCast)) return "Бейте Крага, чтобы сорвать волну горна";
+    if (sim.enemies.some(e => e.alive && e.silverSentinel?.phase === "repair")) return "Ядро открыто · примените сильные атаки";
+    if (key("dispel") && DWR.Sim.skillStatus(sim, "dispel").ready) {
+      const target = sim.heroOrder.find(id => sim.heroes[id].alive &&
+        (sim.heroes[id].effects.has("frozen") || sim.heroes[id].effects.has("swampMark")));
+      if (target) return "Снимите эффект · " + key("dispel") + " и портрет героя «" + DWR.CONFIG.heroes[target].name + "»";
+    }
+    if (key("noiseBomb") && canInterruptWithBomb(sim)) {
+      return "Прервите атаку · " + key("noiseBomb") + " и нажатие под врагом";
+    }
+    if (R.location === "dungeon" && !DWR.State.locationCleared("dungeon") && key("hunterMark") &&
+        DWR.Sim.skillStatus(sim, "hunterMark").ready) return DWR.PLATFORM.touch ? "Нажмите «Метку охотника», затем на врага" : "Метка охотника · нажмите " + key("hunterMark") + ", затем на врага";
+    return "Бой в комнате";
   }
 
   function drawFade(ctx) {
@@ -1170,7 +1397,13 @@ DWR.Run = (function () {
   }
 
   const showsBossName = e => e.boss && (e.def.spritePoses || e.def.motion || e.def.rift || e.def.dragon ||
-    DWR.AncientMagicMotion.has(e.kind));
+    DWR.AncientMagicMotion.has(e.kind) || DWR.FrostPassSprites?.has(e.kind));
+
+  function enemyArtHeight(e) {
+    if (DWR.LichCastleMotion.has(e.kind)) return DWR.LichCastleMotion.height(e);
+    if (DWR.FrostPassSprites?.has(e.kind)) return DWR.FrostPassSprites.height(e);
+    return DWR.ForgeMotion.howlGeometry(e).height;
+  }
 
   function drawUnits(ctx) {
     const sim = R.sim;
@@ -1187,15 +1420,38 @@ DWR.Run = (function () {
   }
 
   function drawEnemyUnit(ctx, e) {
-    if (e.raised || e.merged) return;
+    if (e.raised || e.merged || e.summonedBy && (R.endingResult || R.sim.lichEscaping)) return;
+    if (e.kind === "lichAmulet") {
+      if (e.alive && !R.sim.over) {
+        const { x, y } = DWR.Sim.amuletCenter(e);
+        const top = FLOOR + y + e.h * 0.7;
+        bar(ctx, x, top, 78, 17, e.hp / e.maxHp, "#76572d");
+        text(ctx, Math.ceil(e.hp) + " / " + e.maxHp, x, top + 13, "700 14px", "#fff4d8", "center");
+      }
+      return;
+    }
+    if (e.reducedToAsh) {
+      const age = R.phaseT;
+      if (age < 0.9) {
+        ctx.save();
+        ctx.globalAlpha *= 1 - age / 0.9;
+        DWR.Chars.draw(ctx, { kind: e.kind, x: e.x, y: FLOOR, h: e.h, facing: e.facing,
+          ...DWR.ForgeMotion.lichWindowPose, shatteredAmulet: true }, R.time);
+        ctx.restore();
+      }
+      DWR.LichRelics.ashes(ctx, e, FLOOR, age, reducedMotion.matches);
+      return;
+    }
     if (e.escape) {
       if (!e.escape.finished) drawBossEscape(ctx, e);
       return;
     }
-    const p = e.rift ? riftPose(e) : unitPose(e);
+    const p = e.amuletWindow /* || e.fearCast */ ? DWR.ForgeMotion.lichWindowPose : e.rift ? riftPose(e) : unitPose(e);
+    if (e.amuletWindow > 0) drawLichPortal(ctx, e, 1, R.time);
     const visible = DWR.Sim.targetable(e);
     const airLift = DWR.Sim.airLift(e);
     const ancient = DWR.AncientMagicMotion.has(e.kind);
+    const frostPass = DWR.FrostPassSprites?.has(e.kind);
     const silver = e.kind === "silverSentinel";
     const silverFalling = silver && !e.alive && p.poseT < e.def.death.land;
     if (e.def.dragon) {
@@ -1206,11 +1462,22 @@ DWR.Run = (function () {
       if (airLift) ctx.globalAlpha *= 0.58;
       shadow(ctx, e.x, e.h * (silver || e.kind === "bronzeSentinel" ? 0.36 : 0.26));
       ctx.restore();
+    } else if (e.kind === "castleObelisk") {
+      shadow(ctx, e.x, e.h * 0.25, FLOOR - 2, 4);
+    } else if (frostPass && (visible || keepsCorpse(e))) {
+      ctx.save();
+      if (e.kind === "iceSpirit") ctx.globalAlpha *= e.alive ? 0.58 : 0.58 * (1 - p.poseT);
+      const radius = e.kind === "whiteWolf" || e.kind === "whiteWolfAdd" ? e.h * 0.45 : e.h * 0.25;
+      standingShadow(ctx, e.x, radius, radius * 0.8);
+      ctx.restore();
     } else if (visible || !e.alive && e.def.city) shadow(ctx, e.x, e.h * 0.22);
     const outlined = R.hoverTarget === e, flash = (R.flash.get(e) || 0) / 0.18;
     ctx.save();
     if (e.appearT > 0) ctx.globalAlpha = 1 - e.appearT / 0.4;
-    if (ancient) {
+    if (frostPass) {
+      DWR.FrostPassSprites.draw(ctx, DWR.Assets.img, e, { floor: FLOOR - airLift, time: R.time,
+        death: p.poseT, flash, outlined, reduce: reducedMotion.matches || R.phase === "fadein" });
+    } else if (ancient) {
       DWR.AncientMagicMotion.draw(ctx, DWR.Assets.img, e, { ...p, floor: FLOOR, lift: airLift,
         time: R.time, flash, outlined });
     } else {
@@ -1218,6 +1485,9 @@ DWR.Run = (function () {
       const attack = e.ritual ? { ritual: true, t: e.ritual.t, windup: e.ritual.duration } : e.attack;
       const cloak = e.effects.get("riftCloak");
       drawUnit(ctx, { kind: e.kind, x: e.x, y: FLOOR - airLift, airLift, h: e.h, facing: e.facing, attack, ...p,
+        reduceMotion: reducedMotion.matches || R.phase === "fadein",
+        amuletExposed: e.amuletWindow > 0, amuletSelected: Boolean(e.amulet && R.hoverTarget === e.amulet),
+        uid: e.uid, immobilized: e.effects.has("stunned"), burstCharge: e.deathBurst && e.deathBurst.elapsed / e.def.deathBurst.windup,
         externalEffects: true, despawned: e.despawned, shieldRaised: e.def.guard?.armor && e.armor > 0,
         shieldLowering: e.shieldLowerT > 0,
         cloakT: cloak && e.alive ? (cloak.duration - cloak.left) / DWR.RiftMotion.clips.burning.duration : undefined,
@@ -1225,13 +1495,13 @@ DWR.Run = (function () {
     }
     ctx.restore();
     if (visible || p.pose === "burrow") {
-      const height = (p.pose === "stone" ? e.h * 0.72 : DWR.ForgeMotion.howlGeometry(e).height) + airLift;
+      const height = (p.pose === "stone" ? e.h * 0.72 : enemyArtHeight(e)) + airLift;
       const barY = FLOOR - height - (e.maxArmor ? 20 : 12);
-      const width = e.def.dragon ? 150 : e.def.swamp || silver ? 132 : e.maxArmor ? 116 : 74;
+      const width = e.def.dragon ? 150 : e.def.swamp || e.def.finalDuel || silver ? 132 : e.maxArmor ? 116 : 74;
       ctx.save();
       // Во время перемещения сохраняем видимым остаток здоровья того же элементаля.
       if (!visible) ctx.globalAlpha *= 0.55;
-      bar(ctx, e.x, barY, width, 8, e.hp / e.maxHp, e.taunted ? "#e1a05e" : "#b8563e");
+      bar(ctx, e.x, barY, width, 8, e.hp / e.maxHp, e.amuletWindow ? "#a99ad9" : e.taunted ? "#e1a05e" : "#b8563e");
       if (e.armor > 0 || silver) bar(ctx, e.x, barY + 10, width, 6, e.armor / e.maxArmor, "#a8cce7");
       const showName = showsBossName(e);
       if (showName) text(ctx, e.def.name, e.x, barY - 10, "600 18px", "#f6ddcf", "center");
@@ -1245,12 +1515,24 @@ DWR.Run = (function () {
         }
       }
       ctx.restore();
-    } else if (!silver && e.def.death && p.poseT < 1) drawBossDeathFx(ctx, e, p.poseT);
+    } else if (!silver && !frostPass && e.def.death && p.poseT < 1) drawBossDeathFx(ctx, e, p.poseT);
   }
 
   function drawHeroUnit(ctx, h) {
     if (!h.alive && !R.deaths.has(h)) return;
     const { id } = h;
+    /* Проклятие ужаса: отряд покидает зал.
+    if (h.alive && R.endingResult?.lichEnding === "fear") {
+      const t = Math.max(0, Math.min(1, (R.phaseT - 0.5) / 1.5));
+      const x = h.x - (h.x + h.h) * t * t;
+      const actorX = reducedMotion.matches ? h.x : x;
+      if (reducedMotion.matches) ctx.globalAlpha *= 1 - t;
+      standingShadow(ctx, actorX, 52, 40);
+      DWR.Chars.draw(ctx, { kind: id, x: actorX, y: FLOOR, h: h.h, facing: t > 0 ? -1 : h.facing,
+        pose: t > 0 && !reducedMotion.matches ? "walk" : "idle", poseT: (R.phaseT * 2.4) % 1 }, R.time);
+      return;
+    }
+    */
     const p = unitPose(h);
     if ((id === "priest" || id === "ranger") && R.phase === "fadein" && p.pose === "idle") {
       const progress = Math.min(1, R.phaseT / DWR.CONFIG.fadeSec);
@@ -1290,6 +1572,8 @@ DWR.Run = (function () {
       if (barrier) drawHealBarrier(ctx, h, barrier);
       const ice = h.effects.get("frozen");
       if (ice) drawIceBlock(ctx, h.x, h.h, Math.min(1, (ice.duration - ice.left) / ICE_GROW));
+      const frostbite = h.effects.get("frostbite");
+      if (frostbite) DWR.FrostPassMotion.drawFrostbite(ctx, h, frostbite, FLOOR, R.time, reducedMotion.matches);
       if (h.effects.has("burning") || h.effects.has("ember") || h.effects.has("whelpBurn") || h.effects.has("riftBurn") ||
           h.effects.has("riftCloakBurn")) drawBurning(ctx, h);
       ctx.restore();
@@ -1319,11 +1603,13 @@ DWR.Run = (function () {
     const rows = [], w = 142, h = 21, iconSize = 25, total = w + iconSize + 5;
     for (const e of R.sim.enemies) {
       const attack = e.attack;
+      if (attack?.hidden) continue;
       const finished = attack?.hit && attack.t > attack.windup + DWR.CONFIG.battle.castReleaseFlash;
       if (!e.deathBurst && (!e.alive || !e.furnaceCast && !e.ritual && (!attack || finished))) continue;
       const ancient = DWR.AncientMagicMotion.has(e.kind);
-      const key = e.deathBurst ? "sealDeathBurst" : e.furnaceCast ? "furnace" : e.ritual ? (e.def.swamp ? "swampSummon" : e.ritual.kind)
-        : DWR.AncientMagicMotion.attackKey(e) ?? DWR.Sim.specialAttackKey(e);
+      const key = e.deathBurst ? (e.def.deathBurst.id ?? "sealDeathBurst") : e.furnaceCast ? "furnace"
+        : e.ritual ? (e.kind === "lichPriest" ? "raiseUndead" : e.def.swamp ? "swampSummon" : e.ritual.kind)
+        : attack?.frostMove ?? DWR.AncientMagicMotion.attackKey(e) ?? DWR.Sim.specialAttackKey(e);
       if (!CAST_ART[key]) continue;
       if (key === "swampVolley" && !attack.hit) drawVolleySummons(ctx, attack.volleyAdds);
       const progress = Math.min(1, e.deathBurst ? e.deathBurst.elapsed / e.def.deathBurst.windup
@@ -1331,10 +1617,13 @@ DWR.Run = (function () {
         : e.ritual ? e.ritual.t / e.ritual.duration : attack.t / attack.windup);
       const x = Math.max(8, Math.min(e.x - total / 2, CV().w - total - 8));
       const aboveName = showsBossName(e) ? 23 : 0;
-      const height = DWR.ForgeMotion.howlGeometry(e).height + (ancient ? DWR.Sim.airLift(e) : 0);
-      let y = Math.max(6, FLOOR - height - (e.effects.size ? 77 : 47) - aboveName);
-      while (y > 6 && rows.some(row => Math.abs(row.y - y) < iconSize + 4 && Math.abs(row.x - x) < total + 4)) {
-        y = Math.max(6, y - iconSize - 4);
+      const frostPass = DWR.FrostPassSprites?.has(e.kind);
+      const height = enemyArtHeight(e) +
+        (frostPass || ancient || DWR.LichCastleMotion.has(e.kind) ? DWR.Sim.airLift(e) : 0);
+      const minY = frostPass ? Math.max(6, 6 - roomFloorOffset()) : 6;
+      let y = Math.max(minY, FLOOR + (frostPass ? DWR.Sim.bypassFloorOffset(e) : 0) - height - (e.effects.size ? 77 : 47) - aboveName);
+      while (y > minY && rows.some(row => Math.abs(row.y - y) < iconSize + 4 && Math.abs(row.x - x) < total + 4)) {
+        y = Math.max(minY, y - iconSize - 4);
       }
       rows.push({ x, y });
       const details = e.furnaceCast ? " · " + Math.ceil(e.furnaceCast.remaining)
@@ -1413,16 +1702,8 @@ DWR.Run = (function () {
     ctx.restore();
   }
 
-  function drawBossEscape(ctx, boss) {
-    const { duration, tint } = boss.def.escape;
-    const t = boss.escape.elapsed / duration;
-    const ease = (start, end) => {
-      const k = Math.max(0, Math.min(1, (t - start) / (end - start)));
-      return k * k * (3 - 2 * k);
-    };
-    const open = ease(0.06, 0.44) * (1 - ease(0.75, 1));
-    const transit = ease(0.30, 0.75);
-    const motion = reducedMotion.matches ? 0 : transit;
+  function drawLichPortal(ctx, boss, open, t) {
+    const { tint } = boss.def.escape;
     const x = Math.max(72, Math.min(CV().w - 72, boss.x - boss.facing * boss.h * 0.19));
     const y = FLOOR - boss.h * 0.48;
     const width = 2 + 57 * open, height = 6 + boss.h * 0.47 * open;
@@ -1451,7 +1732,19 @@ DWR.Run = (function () {
       }
     }
     ctx.restore();
+    return x;
+  }
 
+  function drawBossEscape(ctx, boss) {
+    const t = boss.escape.elapsed / boss.def.escape.duration;
+    const ease = (start, end) => {
+      const k = Math.max(0, Math.min(1, (t - start) / (end - start)));
+      return k * k * (3 - 2 * k);
+    };
+    const open = ease(0.06, 0.44) * (1 - ease(0.75, 1));
+    const x = drawLichPortal(ctx, boss, open, t);
+    const transit = ease(0.30, 0.75);
+    const motion = reducedMotion.matches ? 0 : transit;
     if (transit >= 1) return;
     ctx.save();
     ctx.globalAlpha = 1 - ease(0.49, 0.75);
@@ -1495,7 +1788,7 @@ DWR.Run = (function () {
           ctx.moveTo(x + 15, y + 4); ctx.lineTo(x + 7, y + 15); ctx.lineTo(x + 13, y + 15);
           ctx.lineTo(x + 11, y + 23); ctx.lineTo(x + 20, y + 11); ctx.lineTo(x + 14, y + 11);
           ctx.closePath(); ctx.fill();
-        } else if (status.id === "frozen") {
+        } else if (status.id === "frozen" || status.id === "frostbite") {
           drawSnowflake(ctx, x + size / 2, y + size / 2, 9, border, 2);
         } else if (STATUS_PATH[status.id]) {
           ctx.save();
@@ -1523,23 +1816,26 @@ DWR.Run = (function () {
 
   function drawThreats(ctx) {
     for (const e of R.sim.enemies) {
-      if (e.deathBurst) {
+      if (DWR.LichCastleMotion.has(e.kind)) {
+        DWR.LichCastleMotion.drawGround(ctx, e, FLOOR, R.time, reducedMotion.matches);
+      } else if (e.deathBurst) {
         const { windup, radius } = e.def.deathBurst;
         drawGroundThreat(ctx, e.deathBurst.x, radius, e.deathBurst.elapsed / windup, CAST_ART.sealDeathBurst[1], "#c7523580");
       }
       if (!e.alive) continue;
       if (e.appearT > 0) drawSummonCircle(ctx, e);
       if (DWR.AncientMagicMotion.has(e.kind)) drawAncientThreat(ctx, e);
-      else if ((e.ritual && !e.ritual.hit) || ((e.attack?.beam || e.attack?.freezing || e.attack?.swampMove) && !e.attack.hit)) {
+      else if ((e.ritual && !e.ritual.hit) || ((e.attack?.beam || e.attack?.freezing || e.attack?.swampMove || e.attack?.lichMove) && !e.attack.hit)) {
         drawNecroticCharge(ctx, e);
       }
-      if (e.kind === "swampKnight" && e.attack?.guarding && !e.attack.hit) drawSwampReflect(ctx, e, false);
+      if (e.def.guard?.status === "swampReflect" && e.attack?.guarding && !e.attack.hit) drawSwampReflect(ctx, e, false);
       if ((e.attack?.howling || e.attack?.buffing && e.def.buff.id === "orcWarCry") && !e.attack.hit) {
         const phase = Math.min(1, e.attack.t / e.attack.windup);
         const { x, y } = DWR.ForgeMotion.howlGeometry(e);
         drawHowlWave(ctx, x, FLOOR + y, phase, true);
       }
       const attack = e.attack, target = attack?.lockedTarget;
+      if (attack?.frostMove && !attack.hit) drawFrostPassThreat(ctx, e, attack);
       if (target?.alive && !attack.hit && (attack.stunning || attack.projectile === "firebolt")) {
         const strength = Math.max(0, Math.min(1, attack.t / attack.windup));
         ctx.save();
@@ -1560,7 +1856,7 @@ DWR.Run = (function () {
       }
     }
     for (const { alive, attack, x: enemyX, facing, def } of R.sim.enemies) {
-      if (!alive || !attack || attack.hit || !(attack.heavy || attack.wave || attack.party)) continue;
+      if (!alive || !attack || attack.hit || attack.frostMove || !(attack.heavy || attack.wave || attack.party)) continue;
       const k = attack.t / attack.windup;
       const direction = Math.sign(attack.targetX - enemyX) || facing;
       const range = attack.wave?.range ?? 0;
@@ -1583,6 +1879,59 @@ DWR.Run = (function () {
     ctx.beginPath();
     ctx.ellipse(x, FLOOR + 2, (radius - 1) * progress, 21 * progress, 0, 0, Math.PI * 2);
     ctx.strokeStyle = "#ffd092"; ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawFrostPassThreat(ctx, enemy, attack) {
+    const key = attack.frostMove;
+    const color = CAST_ART[key][1];
+    const charge = Math.max(0, Math.min(1, attack.t / attack.windup));
+    const ground = FLOOR + DWR.Sim.bypassFloorOffset(enemy);
+    const target = attack.lockedTarget;
+    if (key === "packCall") {
+      for (const x of attack.spawnPoints) drawAncientArea(ctx, x, FLOOR, 40, color, charge);
+      drawAncientArea(ctx, enemy.x, ground, enemy.h * 0.48, color, charge);
+    } else if (key === "yetiRoar") {
+      for (const hero of Object.values(R.sim.heroes)) {
+        if (hero.alive) drawAncientArea(ctx, hero.x, FLOOR + DWR.Sim.bypassFloorOffset(hero), 39, color, charge);
+      }
+    } else if (key === "yetiSlam") {
+      const { originX, reach } = attack;
+      const left = Math.max(0, originX - reach), right = Math.min(CV().w, originX + reach);
+      drawFrostDirection(ctx, originX, left, -1, color, charge);
+      drawFrostDirection(ctx, originX, right, 1, color, charge);
+      drawAncientArea(ctx, originX, FLOOR, 35, color, charge);
+    } else if (key === "iceVortex" || key === "iceBreath") {
+      const { originX, reach, direction } = attack;
+      drawFrostDirection(ctx, originX, Math.max(0, Math.min(CV().w, originX + direction * reach)), direction, color, charge);
+    } else if (key === "frostBolt") {
+      const bolt = DWR.FrostPassMotion.boltOrigin(enemy);
+      const y = ground + bolt.y - DWR.Sim.airLift(enemy);
+      const endX = target?.x ?? attack.targetX;
+      const endY = target ? FLOOR + DWR.Sim.bypassFloorOffset(target) - target.h * 0.52 : FLOOR + attack.targetY;
+      ctx.save();
+      ctx.strokeStyle = color; ctx.lineWidth = 2;
+      ctx.globalAlpha *= 0.24 + 0.55 * charge;
+      ctx.setLineDash([6, 9]);
+      ctx.beginPath(); ctx.moveTo(bolt.x, y); ctx.lineTo(endX, endY); ctx.stroke();
+      ctx.restore();
+      DWR.FrostPassMotion.drawBolt(ctx, bolt.x, y, Math.atan2(endY - y, endX - bolt.x), charge);
+      if (target?.alive) drawAncientArea(ctx, target.x, FLOOR + DWR.Sim.bypassFloorOffset(target), 38, color, charge);
+    }
+  }
+
+  function drawFrostDirection(ctx, originX, endX, direction, color, charge) {
+    const radius = Math.max(1, Math.abs(endX - originX) / 2);
+    drawAncientArea(ctx, (originX + endX) / 2, FLOOR, radius, color, charge);
+    ctx.save();
+    ctx.globalAlpha *= 0.25 + 0.75 * charge;
+    ctx.strokeStyle = color; ctx.lineWidth = 2.4; ctx.lineCap = "round"; ctx.lineJoin = "round";
+    const step = Math.max(37, radius / 5);
+    for (let distance = 21; distance < 2 * radius - 5; distance += step) {
+      const x = originX + direction * distance;
+      ctx.beginPath(); ctx.moveTo(x - direction * 7, FLOOR - 1); ctx.lineTo(x, FLOOR + 4);
+      ctx.lineTo(x - direction * 7, FLOOR + 9); ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -1650,16 +1999,17 @@ DWR.Run = (function () {
 
   function drawSummonCircle(ctx, unit) {
     const phase = 1 - unit.appearT / 0.4;
+    const wolves = unit.kind === "whiteWolfAdd";
     ctx.save();
     ctx.globalAlpha = 1 - 0.8 * phase;
     ctx.beginPath();
     ctx.ellipse(unit.x, FLOOR + 1, 26 + phase * 29, 8 + phase * 7, 0, 0, Math.PI * 2);
-    ctx.fillStyle = "#6a3fbc70"; ctx.fill();
-    ctx.strokeStyle = "#d0a5ff"; ctx.lineWidth = 3; ctx.stroke();
+    ctx.fillStyle = wolves ? "#9c7d4270" : "#6a3fbc70"; ctx.fill();
+    ctx.strokeStyle = wolves ? CAST_ART.packCall[1] : "#d0a5ff"; ctx.lineWidth = 3; ctx.stroke();
     for (let i = 0; i < 6; i++) {
       const x = unit.x - 33 + i * 13;
       const y = FLOOR - 9 - phase * (42 + (i % 3) * 17);
-      ctx.fillStyle = i % 2 ? "#b98bff" : "#9daeea";
+      ctx.fillStyle = wolves ? "#f6dda9" : i % 2 ? "#b98bff" : "#9daeea";
       ctx.fillRect(x, y, 4, 5);
     }
     ctx.restore();
@@ -1977,7 +2327,7 @@ DWR.Run = (function () {
     precise: ["arrow-precise", 108]
   };
 
-  function drawArrow(ctx, kind, x, y, angle) {
+  function drawArrow(ctx, kind, x, y, angle, anchor = 0.5) {
     const [sprite, length] = ARROW_ART[kind] || ARROW_ART.arrow;
     const special = DWR.Assets.img[sprite];
     const img = special?.naturalWidth ? special : DWR.Assets.img.arrow;
@@ -1987,7 +2337,7 @@ DWR.Run = (function () {
     ctx.translate(x, y);
     ctx.rotate(angle);
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(img, -length / 2, -height / 2, length, height);
+    ctx.drawImage(img, -length * anchor, -height / 2, length, height);
     ctx.restore();
   }
 
@@ -2012,6 +2362,10 @@ DWR.Run = (function () {
       return DWR.AncientMagicMotion.releasePoint(caster, kind, 0, attack.startX, facing);
     }
     const source = { kind: caster.kind, h: caster.h, x: attack.startX, facing };
+    if (kind === "frostBolt") {
+      const { x, y } = DWR.FrostPassMotion.boltOrigin(source);
+      return { x, y: y + DWR.Sim.bypassFloorOffset(caster) - DWR.Sim.airLift(caster) };
+    }
     if (kind === "riftFireball" || kind === "riftBoulder") {
       return DWR.RiftMotion.projectileOrigin({ ...source, y: 0 }, kind === "riftFireball" ? "fireball" : "boulder");
     }
@@ -2037,7 +2391,9 @@ DWR.Run = (function () {
     const dx = shot.x - start.x, dy = shot.y - start.y;
     const x = start.x + dx * k, y = FLOOR + start.y + dy * k - arc * 4 * k * (1 - k);
     const angle = Math.atan2(dy - arc * 4 * (1 - 2 * k), dx);
-    if (kind === "dryadSpore") {
+    if (kind === "frostBolt") {
+      DWR.FrostPassMotion.drawBolt(ctx, x, y, angle);
+    } else if (kind === "dryadSpore") {
       DWR.AncientMagicMotion.drawSpore(ctx, x, y, angle, shot.t - shot.windup);
     } else if (kind === "sealBeam") {
       DWR.AncientMagicMotion.drawSealBeam(ctx, x, y, angle, k);
@@ -2096,7 +2452,8 @@ DWR.Run = (function () {
       ctx.fillStyle = "#ffd092"; ctx.fill();
       ctx.restore();
     } else {
-      drawArrow(ctx, kind, x, y, angle);
+      // При выстреле в маленький камень в точку попадания приходит наконечник.
+      drawArrow(ctx, kind, x, y, angle, shot.target.kind === "lichAmulet" ? 0.5 + 0.5 * k : 0.5);
     }
   }
 
@@ -2478,19 +2835,25 @@ DWR.Run = (function () {
     drawNecroticBeams(ctx);
     drawSpellProjectiles(ctx);
     for (const shot of R.sim.attacks) {
+      if (shot.target.kind === "lichAmulet" && !shot.target.alive) continue;
       if (shot.flight > 0 && shot.startX !== null) drawProjectile(ctx, shot);
     }
     for (const wave of R.sim.groundWaves) {
       if (wave.kind === "smash") drawSmashWave(ctx, wave);
       else if (wave.kind === "claw") drawClawWave(ctx, wave);
+      else if (wave.kind === "yetiSlam") DWR.FrostPassMotion.drawSlamWave(ctx, wave, FLOOR);
     }
     for (const { x, y, t } of R.explosions)
       drawFireFrame(ctx, "fireball-impact", t / EXPLOSION_SECONDS, x, y, 45, 41);
     for (const hit of R.meleeImpacts) drawMeleeImpact(ctx, hit);
     for (const a of R.auras) {
       // лечение — мягкое свечение вокруг героя (не глухая плашка поверх спрайта)
-      if (a.ancientFx) {
+      if (a.castleFx) {
+        DWR.LichCastleMotion.drawFx(ctx, a, FLOOR, R.time, reducedMotion.matches);
+      } else if (a.ancientFx) {
         DWR.AncientMagicMotion.drawEffect(ctx, a, FLOOR);
+      } else if (a.frostPassFx) {
+        DWR.FrostPassMotion.drawImpact(ctx, a, FLOOR, a.color);
       } else if (a.spellEffect) {
         drawSpellImpact(ctx, a);
       } else if (a.transfer) {
@@ -2553,7 +2916,9 @@ DWR.Run = (function () {
 
   function drawNextArrow(ctx) {
     drawRoomArrow(ctx, NEXT, nextTargetAt(DWR.Input.x, DWR.Input.y));
-    drawArrowLabel(ctx, NEXT_LABEL, R.roomIdx === R.seq.length - 1 ? "К итогам" : "В бой");
+    const next = DWR.CONFIG.rooms[R.seq[R.roomIdx + 1]];
+    const label = next ? (next.chest ? "К сундуку" : next.boss ? "К боссу" : "В бой") : "К итогам";
+    drawArrowLabel(ctx, NEXT_LABEL, label);
   }
 
   function drawRetreatArrow(ctx) {
@@ -2598,9 +2963,12 @@ DWR.Run = (function () {
   }
 
   function drawHeader(ctx) {
-    text(ctx, "DON’T WIPE THE RAID", 34, 37, "600 12px", "#ffd092");
+    const room = curRoom();
+    const subtitle = room.zone ? room.zone + " · " + room.name
+      : room.chest ? "Сокровищница" : room.name || (room.boss ? "Босс" : "");
+    if (subtitle) text(ctx, subtitle, 34, 37, room.zone ? "600 14px" : "600 12px", "#ffd092");
     ctx.fillStyle = "#f5eee5"; ctx.font = "34px Georgia"; ctx.textAlign = "left";
-    ctx.fillText(DWR.CONFIG.locations[R.location].name, 34, 76);
+    ctx.fillText(DWR.CONFIG.locations[R.location].name, 34, subtitle ? 76 : HEADER_CONTROL_Y + 11);
     const x0 = firstMapX(R.seq.length), y = HEADER_CONTROL_Y;
     for (const [i, roomId] of R.seq.entries()) {
       const x = x0 + i * MAP_STEP;
@@ -2619,9 +2987,10 @@ DWR.Run = (function () {
         ctx.globalAlpha = passed ? 0.75 : 1;
         ctx.drawImage(icon, x - 7, y - 7, 14, 14);
         ctx.restore();
-      } else {
-        text(ctx, passed ? "✓" : String(i + 1), x, y + 4, "600 11px",
-          active ? "#201713" : passed ? "#ffd092" : "#b0aaba", "center");
+      } else if (passed) {
+        text(ctx, "✓", x, y + 4, "600 12px", "#ffd092", "center");
+      } else if (active) {
+        text(ctx, "◆", x, y + 4, "12px", "#201713", "center");
       }
     }
   }
@@ -2702,8 +3071,7 @@ DWR.Run = (function () {
     text(ctx, "Добыча за рейд", x + 9, lootY + 16, "600 13px", "#f5eee5");
     text(ctx, R.runCoins + " монет", x + 9, lootY + 33, "600 14px", "#ffd092");
     text(ctx, "Руны " + R.runRunes, x + w - 9, lootY + 33, "600 13px", "#ddd3ff", "right");
-    const lootHint = DWR.PLATFORM.touch ? "Коснитесь добычи или проведите по ней" : "Наведите курсор, чтобы подобрать";
-    text(ctx, lootHint, x + 9, lootY + 48, "11px", "#b0aaba");
+    text(ctx, R.sim.stats.autoCoins ? "Монеты собираются автоматически" : DWR.PLATFORM.touch ? "Касанием — всё, при переходе — 80%" : "Курсором — всё, при переходе — 80%", x + 9, lootY + 48, "11px", "#c9c4d2");
   }
 
   function drawSpeed(ctx) {
@@ -2732,23 +3100,18 @@ DWR.Run = (function () {
   }
 
   function drawMenu(ctx) {
-    if (!R.menu) return;
-    const retreat = R.menu === "retreat";
+    if (R.menu !== "retreat") return;
     const { width, height } = ctx.canvas;
     ctx.fillStyle = "#090910bb";
     ctx.fillRect(0, (CV().h - height) / 2, width, height);
     ctx.save();
     ctx.translate(extraWidth / 2, 0);
-    box(ctx, 410, retreat ? 241 : 278, 460, retreat ? 206 : 140, "#191a23", "#45404c", 14);
+    box(ctx, 376, 241, 528, 206, "#191a23", "#75604d", 14);
     ctx.fillStyle = "#f5eee5"; ctx.font = "35px Georgia"; ctx.textAlign = "center";
-    ctx.fillText(retreat ? "Отступить?" : "Пауза", 640, retreat ? 299 : 324);
-    if (retreat) {
-      text(ctx, "Подобранная добыча сохранится", 640, 327, "15px", "#b0aaba", "center");
-      drawButton(ctx, RETREAT_CONFIRM.yes, "Отступить", true);
-      drawButton(ctx, RETREAT_CONFIRM.no, "Отмена");
-    } else {
-      drawButton(ctx, PAUSE_CLOSE, "Продолжить", true);
-    }
+    ctx.fillText("Отступить?", 640, 299);
+    text(ctx, "Подобранная добыча сохранится", 640, 327, "15px", "#b0aaba", "center");
+    drawButton(ctx, RETREAT_CONFIRM.yes, "Отступить", true);
+    drawButton(ctx, RETREAT_CONFIRM.no, "Отмена");
     ctx.restore();
   }
 
@@ -2764,7 +3127,9 @@ DWR.Run = (function () {
     if (!label) return;
     const center = BOARD.x + BOARD.w / 2;
     const top = BOARD.y + 14;
-    box(ctx, center - 175, top, 350, 32, "#1a1923", "#8a7060");
+    ctx.font = "600 14px Segoe UI";
+    const width = Math.max(300, ctx.measureText(label).width + 36);
+    box(ctx, center - width / 2, top, width, 32, "#1a1923", "#8a7060");
     text(ctx, label, center, top + 21, "600 14px", "#ffd092", "center");
   }
 
@@ -2777,6 +3142,7 @@ DWR.Run = (function () {
   // --- Кадр (вызывает main.js) ---
   function battlePlaybackSpeed() {
     return R.battleSpeed > 1 && R.phase === "room" && !R.menu && !R.sim.over &&
+      !(R.sim.lichFinal && R.sim.enemies.some(enemy => enemy.amuletWindow > 0)) &&
       (DWR.Sim.inBattle(R.sim) || hasEscapingBoss()) ? R.battleSpeed : 1;
   }
 
@@ -2799,16 +3165,13 @@ DWR.Run = (function () {
 
   function onBackButton() {
     if (!R) return false;
-    if (R.menu) R.menu = null;
-    else if (!cancelAim(DWR.Input.x, DWR.Input.y) && R.phase === "room") {
-      R.menu = "pause";
-      DWR.Audio.play("ui");
-    }
+    const { x, y } = DWR.Input;
+    if (R.menu || !cancelAim(x, y)) togglePause(x, y);
     return true;
   }
 
   return {
-    start, frame, resize, width: screenWidth, onBackButton,
+    start, frame, canReplayThrone, togglePause, advance, resize, width: screenWidth, onBackButton,
     get state() { return R; },
     onMouseMove, onDown, onUp, onClick, onContextMenu, onSkillKey, openRetreat, cancelAim, dropTargetAt,
     _frameCtx: null

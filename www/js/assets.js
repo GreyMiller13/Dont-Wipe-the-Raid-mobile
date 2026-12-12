@@ -109,15 +109,20 @@ DWR.Assets = (function () {
     if (room.fusion) kinds.add(room.fusion);
     // Set обходит и добавленные при обходе виды, в том числе призывы призванных врагов.
     for (const kind of kinds) {
-      const { dragon, summon } = enemies[kind];
+      const { dragon, summon, packCall } = enemies[kind];
       if (dragon?.summon) kinds.add(dragon.summon.minion);
       for (const minion of summon?.waves?.flat() ?? summon?.minions ?? []) kinds.add(minion);
+      for (const minion of packCall?.minions ?? []) kinds.add(minion);
     }
     return kinds;
   }
 
   function loadEnemy(group, kind, enemy) {
-    if (DWR.AncientMagicMotion.has(kind)) {
+    if (DWR.LichCastleMotion.has(kind)) {
+      for (const id of DWR.LichCastleMotion.files(kind)) group.sprite(id, DWR.LichCastleMotion.file(id));
+    } else if (DWR.FrostPassSprites?.has(kind)) {
+      for (const id of DWR.FrostPassSprites.files(kind)) group.sprite(id, DWR.FrostPassSprites.file(id));
+    } else if (DWR.AncientMagicMotion.has(kind)) {
       for (const id of DWR.AncientMagicMotion.files(kind)) group.sprite(id, DWR.AncientMagicMotion.file(id));
     } else if (enemy.city) {
       for (const id of DWR.CityMotion.files(kind)) group.sprite(id, DWR.CityMotion.file(id));
@@ -226,6 +231,11 @@ DWR.Assets = (function () {
       const enemy = enemies[kind];
       loadEnemy(group, kind, enemy);
       if (enemy.buff) loadStatusIcon(group, enemy.buff.id);
+    }
+    if (kinds.has("castleLich")) {
+      for (const id of ["lich-amulet", "lich-amulet-broken"]) {
+        group.sprite(id, "../sprites/lich-castle/" + id + ".webp");
+      }
     }
     if (room.chest) {
       group.sprite("chest-v2");
